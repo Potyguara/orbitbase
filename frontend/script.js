@@ -7,7 +7,8 @@
    ========================================================= */
 
 //const API_BASE_URL = "https://84a4-191-6-124-131.ngrok-free.app";
-const API_BASE_URL = "http://127.0.0.1:8000";
+// Local (Live Server / arquivo): API em 127.0.0.1:8000. Em produção: mesma origem, prefixo /api.
+const API_BASE_URL = (["localhost", "127.0.0.1", ""].includes(window.location.hostname) ? "http://127.0.0.1:8000" : `${window.location.origin}/api`);
 
 let orbitbaseMap = null;
 let previewTargetMarker = null;
@@ -166,8 +167,13 @@ function finishProcessingModal(progress, isError = false) {
   processingModalCloseBtn.classList.remove("hidden");
 }
 
-processingModalCloseBtn?.addEventListener("click", () => {
+processingModalCloseBtn?.addEventListener("click", async () => {
   closeProcessingModal();
+  try {
+    await refreshJobsTableSafe();
+  } catch (error) {
+    console.error("Erro ao atualizar jobs:", error);
+  }
 });
 
 
@@ -199,9 +205,9 @@ function setCurrentMode(mode) {
 }
 
 function getDashboardUrlByMode(mode) {
-  return mode === "advanced"
-    ? "./dashboard_advanced.html"
-    : "./dashboard.html";
+  // Interface única: o login sempre leva ao painel principal. As telas
+  // clássica (classic/dashboard.html) e avançada ficam acessíveis por URL.
+  return "./dashboard.html";
 }
 
 function isAdvancedDashboardPage() {
@@ -473,16 +479,6 @@ async function apiRequest(endpoint, options = {}) {
 /* =========================================================
    API WRAPPERS
    ========================================================= */
-
-async function register(name, email, password) {
-  const data = await apiRequest("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ name, email, password })
-  });
-
-  setToken(data.access_token);
-  return data;
-}
 
 async function login(email, password) {
   const data = await apiRequest("/auth/login", {
@@ -911,23 +907,126 @@ function renderGnssStationsOnMap() {
   }
 }
 
+function distanceKm(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatKm(km) {
+  return km.toLocaleString("pt-BR", { maximumFractionDigits: km < 100 ? 1 : 0 }) + " km";
+}
+
 function renderSelectedStationsInfo() {
   const box = document.getElementById("selected-stations-summary");
   if (!box) return;
 
-  const selected = gnssStationsCache.filter((s) =>
-    selectedGnssStations.has(s.station_code)
-  );
+  const target = getTargetFromForm();
+  const selected = gnssStationsCache
+    .filter((s) => selectedGnssStations.has(s.station_code))
+    .map((s) => ({
+      station: s,
+      km:
+        target && s.latitude != null && s.longitude != null
+          ? distanceKm(target.lat, target.lon, s.latitude, s.longitude)
+          : null
+    }));
 
   if (!selected.length) {
     box.innerHTML = "Nenhuma estação RBMC selecionada.";
     return;
   }
 
+  if (target) selected.sort((a, b) => (a.km ?? Infinity) - (b.km ?? Infinity));
+
   box.innerHTML = `
     <strong>Selecionadas (${selected.length})</strong><br>
-    ${selected.map((s) => `${s.station_code} - ${s.station_name || "-"}`).join("<br>")}
+    ${selected
+      .map(({ station: s, km }) =>
+        `${s.station_code} - ${s.station_name || "-"}${km != null ? ` <small>(${formatKm(km)})</small>` : ""}`
+      )
+      .join("<br>")}
   `;
+}
+
+const NEAREST_COUNT_KEY = "orbitbase.nearestCount";
+
+function restoreNearestCount() {
+  const select = document.getElementById("nearest-count");
+  if (!select) return;
+  try {
+    const saved = localStorage.getItem(NEAREST_COUNT_KEY);
+    if (saved && select.querySelector(`option[value="${saved}"]`)) select.value = saved;
+  } catch (_) { /* sem localStorage: fica o padrão */ }
+}
+
+function selectNearestActiveStations() {
+  clearMessage("rbmc-sync-message");
+
+  const target = getTargetFromForm();
+  if (!target) {
+    showMessage(
+      "rbmc-sync-message",
+      "Informe primeiro a latitude, a longitude e a altura do ponto da base.",
+      true
+    );
+    return;
+  }
+
+  const count = Math.min(10, Math.max(1, Number(document.getElementById("nearest-count")?.value) || 4));
+
+  const nearest = gnssStationsCache
+    .filter((s) => s.is_active && s.latitude != null && s.longitude != null)
+    .map((s) => ({ station: s, km: distanceKm(target.lat, target.lon, s.latitude, s.longitude) }))
+    .sort((a, b) => a.km - b.km)
+    .slice(0, count);
+
+  if (!nearest.length) {
+    showMessage("rbmc-sync-message", "Nenhuma estação RBMC ativa encontrada. Use \"Atualizar estações\".", true);
+    return;
+  }
+
+  selectedGnssStations.clear();
+  nearest.forEach(({ station }) => selectedGnssStations.add(station.station_code));
+  renderSelectedStationsInfo();
+  renderGnssStationsOnMap();
+
+  if (orbitbaseMap) {
+    const bounds = L.latLngBounds([[target.lat, target.lon]]);
+    nearest.forEach(({ station }) => bounds.extend([station.latitude, station.longitude]));
+    orbitbaseMap.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
+  }
+
+  if (nearest.length < count) {
+    showMessage(
+      "rbmc-sync-message",
+      `Só há ${nearest.length} estação(ões) ativa(s) com coordenadas; todas foram selecionadas.`,
+      true
+    );
+  }
+}
+
+function initSelectNearestButton() {
+  const btn = document.getElementById("select-nearest-btn");
+  const select = document.getElementById("nearest-count");
+  if (!btn || !select) return;
+
+  restoreNearestCount();
+
+  select.addEventListener("change", () => {
+    try { localStorage.setItem(NEAREST_COUNT_KEY, select.value); } catch (_) { /* ignora */ }
+  });
+
+  // o seletor fica dentro do #job-form: o reset do formulário volta para o padrão,
+  // então reaplica a última escolha do usuário logo depois.
+  const form = select.form;
+  if (form) form.addEventListener("reset", () => setTimeout(restoreNearestCount, 0));
+
+  btn.addEventListener("click", selectNearestActiveStations);
 }
 
 function calculateJobMinutesAutomatically() {
@@ -1015,6 +1114,7 @@ function updateTargetPreviewFromForm(fitBounds = false) {
   const target = getTargetFromForm();
 
   resetTargetPreview();
+  renderSelectedStationsInfo();
 
   if (!target) {
     renderNetworkMap(null, jobsCache);
@@ -1263,6 +1363,12 @@ window.handleValidateNetwork = async function (jobId) {
 };
 
 async function refreshJobsTableSafe() {
+  // loadDashboard busca e RENDERIZA a tabela (fetchJobs só busca os dados),
+  // assim o botão Exportar habilita sem precisar recarregar a página.
+  if (typeof loadDashboard === "function") {
+    return await loadDashboard();
+  }
+
   if (typeof loadJobs === "function") {
     return await loadJobs();
   }
@@ -1453,44 +1559,11 @@ async function handleSyncRbmcStations() {
 }
 
 /* =========================================================
-   AUTH TABS
-   ========================================================= */
-
-function initTabs() {
-  const tabButtons = document.querySelectorAll(".tab-btn");
-  const loginTab = document.getElementById("login-tab");
-  const registerTab = document.getElementById("register-tab");
-
-  if (!tabButtons.length || !loginTab || !registerTab) return;
-
-  tabButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      tabButtons.forEach((btn) => btn.classList.remove("active"));
-      button.classList.add("active");
-
-      const tab = button.getAttribute("data-tab");
-
-      loginTab.classList.remove("active");
-      registerTab.classList.remove("active");
-
-      if (tab === "login") {
-        loginTab.classList.add("active");
-      } else {
-        registerTab.classList.add("active");
-      }
-    });
-  });
-}
-
-/* =========================================================
    AUTH PAGE
    ========================================================= */
 
 function initAuthPage() {
-  initTabs();
-
   const loginForm = document.getElementById("login-form");
-  const registerForm = document.getElementById("register-form");
 
 if (getToken()) {
   goToCurrentModeDashboard();
@@ -1513,35 +1586,6 @@ if (getToken()) {
         showMessage(
           "auth-message",
           error.message || "Não foi possível realizar o login.",
-          true
-        );
-      }
-    });
-  }
-
-  if (registerForm) {
-    registerForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      clearMessage("auth-message");
-
-      const name = document.getElementById("register-name").value.trim();
-      const email = document.getElementById("register-email").value.trim();
-      const password = document.getElementById("register-password").value;
-      const confirmPassword = document.getElementById("register-password-confirm").value;
-
-      if (password !== confirmPassword) {
-        showMessage("auth-message", "As senhas informadas não coincidem.", true);
-        return;
-      }
-
-      try {
-        await register(name, email, password);
-        showMessage("auth-message", "Cadastro realizado com sucesso.");
-       goToCurrentModeDashboard();
-      } catch (error) {
-        showMessage(
-          "auth-message",
-          error.message || "Não foi possível concluir o cadastro.",
           true
         );
       }
@@ -1967,6 +2011,7 @@ function initDashboardPage() {
   
   initCancelEditButton();
   initClearStationsButton();
+  initSelectNearestButton();
   setSubmitButtonState(false);
   initVrsConfigModal();
   bindTargetPreviewEvents();

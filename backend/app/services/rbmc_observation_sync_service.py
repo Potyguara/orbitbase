@@ -13,6 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.models import GnssStation
 from app.services.hatanaka_service import convert_hatanaka_to_rinex
+from app.services.rinex_nav_satpos_service import (
+    is_gps_navigation_filename,
+    navigation_file_priority,
+)
 import os
 from urllib.request import urlretrieve
 
@@ -49,7 +53,10 @@ def _build_ibge_zip_candidates(station_code: str, session_date: str) -> list[str
     base_name = f"{station}{doy}1.{year_2}"
 
     # candidatos ZIP
+    root = "https://geoftp.ibge.gov.br/informacoes_sobre_posicionamento_geodesico/rbmc/dados"
     return [
+        # padrão publicado pelo IBGE: dados/AAAA/DDD/ssssDDD1.zip (sem subpasta)
+        f"{root}/{dt.year}/{doy}/{station}{doy}1.zip",
         # zip do conjunto da estação
         f"https://geoftp.ibge.gov.br/informacoes_sobre_posicionamento_geodesico/rbmc/dados/{dt.year}/{doy}/{station}/{base_name}.zip",
         f"https://geoftp.ibge.gov.br/informacoes_sobre_posicionamento_geodesico/rbmc/dados/{dt.year}/{doy}/{station}/{station}{doy}1.zip",
@@ -130,19 +137,18 @@ def _find_station_files(station_code: str, session_date: str) -> dict:
 
             lower = path.name.lower()
 
-            # observação
-            if lower.endswith((".obs", ".rnx", ".o", ".d")) or re.search(
+            # navegação GPS (.yyn, .yyp, _GN.rnx, _MN.rnx, brdc*, .nav)
+            if is_gps_navigation_filename(path.name):
+                nav_candidates.append(path)
+                continue
+
+            # observação (inclui _MO.rnx; exclui NAV .rnx de outros sistemas)
+            if lower.endswith((".obs", ".o", ".d")) or re.search(
                 r"\.\d{2}[od]$", lower
             ):
                 obs_candidates.append(path)
-
-            # navegação
-            if (
-                lower.endswith((".nav",))
-                or re.search(r"\.\d{2}[ngl]$", lower)
-                or "brdc" in lower
-            ):
-                nav_candidates.append(path)
+            elif lower.endswith(".rnx") and re.search(r"_[a-z]o\.rnx$", lower):
+                obs_candidates.append(path)
 
     def _dedupe(paths: list[Path]) -> list[Path]:
         seen = set()
@@ -167,21 +173,7 @@ def _find_station_files(station_code: str, session_date: str) -> dict:
         )
     )
 
-    # prioriza .n, depois .g, depois .l
-    nav_candidates.sort(
-        key=lambda p: (
-            (
-                0
-                if re.search(r"\.\d{2}n$", p.name.lower())
-                else (
-                    1
-                    if re.search(r"\.\d{2}g$", p.name.lower())
-                    else 2 if re.search(r"\.\d{2}l$", p.name.lower()) else 3
-                )
-            ),
-            len(p.name),
-        )
-    )
+    nav_candidates.sort(key=navigation_file_priority)
 
     return {
         "day_root": day_root,
