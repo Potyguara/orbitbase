@@ -191,4 +191,5 @@ def test_header_uses_vrs_equipment_without_comments(tmp_path):
     assert params[0].startswith(b"RLOGF JPS HIPER_SR Receiver Log File")
     assert b'rcv/id="O0IZ4RS5R82"' in joined and b'rcv/sn="HiPer SR 1064-12234"' in joined
     assert b'rcv/ver/main="4.8 HSR"' in joined and b'rcv/ver/board="B110_5"' in joined
-    assert b"VRS" not in joined and b"ORBITBASE" not in joined.upper()
+    assert b"ORBITBASE VRS" not in joined.upper() and b"VIRTUAL" not in joined.upper()
+    assert joined.count(b"VRS") == 1 and b'note={{"VRS OrbitBase"' in joined
