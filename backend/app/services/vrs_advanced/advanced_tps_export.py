@@ -173,9 +173,8 @@ def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
         _parameter(b'rcv/ver/board="' + board.encode("ascii") + b'",'),
         _parameter(b'rcv/sn="' + sn_prefix.encode("ascii") + _ascii(serial) + b'",'),
         _parameter(b"/cur/stream={0,/cur/file/a}"),
-        # Único sinal de origem: a nota interna (vazia nos logs de campo).
-        # Não interfere na importação do Topcon Tools.
-        _parameter(b'/par={note={{"VRS OrbitBase","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
+        # Nota vazia, como nos logs de campo (decisão do Plinio, 08/12/2026).
+        _parameter(b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
     ]
 
 
