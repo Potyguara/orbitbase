@@ -24,8 +24,33 @@ PRNS = [2, 5, 7, 13, 15, 18, 21, 24, 29]
 STA = (4100000.0, -4650000.0, -160000.0)
 
 
+GLO = {3: 5, 7: -4}   # slot: canal de frequência
+
+
+def _glo_freqs(ch: int) -> tuple[float, float]:
+    return 1602.0e6 + ch * 0.5625e6, 1246.0e6 + ch * 0.4375e6
+
+
+def write_glonass_nav(path: Path) -> Path:
+    from gnss_fixtures import _d19
+    lines = [
+        "     2.11           G: GLONASS NAV DATA                     RINEX VERSION / TYPE",
+        "                                                            END OF HEADER",
+    ]
+    toc = T0 - timedelta(seconds=18)   # efeméride GLONASS em UTC
+    for slot, ch in GLO.items():
+        lines.append(f"{slot:2d} 26  8 20 {toc.hour:2d} {toc.minute:2d}{toc.second:5.1f}"
+                     + _d19(-1.5e-5) + _d19(1e-12) + _d19(43200.0))
+        lines.append("   " + _d19(10000.0 + slot) + _d19(1.5) + _d19(1e-9) + _d19(0.0))
+        lines.append("   " + _d19(-15000.0) + _d19(-2.0) + _d19(0.0) + _d19(float(ch)))
+        lines.append("   " + _d19(17000.0) + _d19(0.5) + _d19(0.0) + _d19(0.0))
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
 def _write_case(tmp_path: Path, n: int = 120, phase_near_zero: bool = False,
-                drop_nav: int | None = None, thin_epoch: int | None = None):
+                drop_nav: int | None = None, thin_epoch: int | None = None,
+                glonass: bool = False):
     recs = {p: make_record(T0, m0=0.3 * p, omega0=0.7 * p, iode=float(p), iodc=float(p)) for p in PRNS}
     nav = write_rinex2_nav(tmp_path / "test2320.26n",
                            [(p, T0, recs[p]) for p in PRNS if p != drop_nav])
@@ -43,8 +68,12 @@ def _write_case(tmp_path: Path, n: int = 120, phase_near_zero: bool = False,
     for k in range(n):
         t = T0 + timedelta(seconds=k)
         sats = PRNS[:3] if k == thin_epoch else (PRNS if not 40 <= k < 50 else PRNS[:-1])
-        lines.append(f" 26  8 20 {t.hour:2d} {t.minute:2d}{t.second:11.7f}  0{len(sats):3d}"
-                     + "".join(f"G{p:02d}" for p in sats))
+        glo = list(GLO) if glonass else []
+        names = [f"G{p:02d}" for p in sats] + [f"R{g:02d}" for g in glo]
+        head = f" 26  8 20 {t.hour:2d} {t.minute:2d}{t.second:11.7f}  0{len(names):3d}"
+        lines.append(head + "".join(names[:12]))
+        if names[12:]:
+            lines.append(" " * 32 + "".join(names[12:]))
         for p in sats:
             r = math.dist(analytic_circular_position(recs[p], t), STA) + 120.0
             first.setdefault(p, r)
@@ -55,8 +84,16 @@ def _write_case(tmp_path: Path, n: int = 120, phase_near_zero: bool = False,
             vals = [r, r + 0.3, ph1, r + 1.1, r + 1.2]
             lines.append("".join(f"{v:14.3f}  " for v in vals).rstrip())
             lines.append(f"{ph2:14.3f}")
+        for g in glo:
+            f1, f2 = _glo_freqs(GLO[g])
+            r = 21_000_000.0 + 1000 * g + 150.0 * k
+            vals = [r, r + 0.2, r * f1 / C + 0.3, r + 0.9, r + 1.0]
+            lines.append("".join(f"{v:14.3f}  " for v in vals).rstrip())
+            lines.append(f"{r * f2 / C - 0.2:14.3f}")
     obs = tmp_path / "VRSB2320.26o"
     obs.write_text("\n".join(lines) + "\n")
+    if glonass:
+        return obs, nav, write_glonass_nav(tmp_path / "test2320.26g")
     return obs, nav
 
 
@@ -107,3 +144,32 @@ def test_zip_includes_tps_of_same_session(tmp_path):
     (results / "ADVANCED_BASE.obs").write_text("RINEX B")   # reprocessado sem TPS
     names = zipfile.ZipFile(io.BytesIO(build_advanced_export_zip(tmp_path, "BASE2320.26o"))).namelist()
     assert "BASE2320.tps" not in names
+
+
+def test_glonass_roundtrip(tmp_path, capsys):
+    obs, nav, gnav = _write_case(tmp_path, glonass=True)
+    tps_check.roundtrip(obs, tmp_path / "out.tps", [str(nav), str(gnav)])
+    out = capsys.readouterr().out
+    assert "RESULTADO: OK" in out and "satélites GLONASS: 2" in out, out
+    data = (tmp_path / "out.tps").read_bytes()
+    epochs = tps_check.decode_epochs(data)
+    assert epochs[0]["sats"][-2:] == ["R03", "R07"]
+    assert epochs[0]["msg"]["SI"][-2:] == [5 + 45, -4 + 45]
+    assert sum(1 for ident, _ in tps_check.iter_messages(data) if ident == "NE") == 2
+
+
+def test_unified_engine_writes_tps_next_to_rinex(tmp_path):
+    import os
+    from app.routers.vrs_unified import current_tps
+    from app.services.vrs_unified.unified_service import export_unified_tps
+
+    obs, nav, gnav = _write_case(tmp_path, glonass=True)
+    rinex = obs.rename(tmp_path / "BASE2320.26o")
+    report = export_unified_tps(rinex, [str(nav), str(gnav)], "unified:1")
+    assert report["status"] == "ready" and report["glonass_observations"] == 240
+    assert current_tps(rinex) == tmp_path / "BASE2320.tps"
+    later = rinex.stat().st_mtime + 10      # RINEX refeito depois: .tps antigo não vale
+    os.utime(rinex, (later, later))
+    assert current_tps(rinex) is None
+    failed = export_unified_tps(rinex, [], "unified:1")
+    assert failed["status"] == "unavailable" and not (tmp_path / "BASE2320.tps").exists()

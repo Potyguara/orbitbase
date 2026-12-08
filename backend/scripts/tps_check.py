@@ -56,9 +56,16 @@ def decode_epochs(data: bytes):
         elif ident == "~~":
             cur = {"tod": struct.unpack("<I", body[:4])[0], "date": date, "msg": {}}
             epochs.append(cur)
+        elif cur is not None and ident == "NN":
+            slots = iter(body[:-1])
+            cur["sats"] = [
+                f"R{next(slots, 0):02d}" if 38 <= u <= 70 else (f"G{u:02d}" if u <= 37 else f"?{u}")
+                for u in cur["msg"].get("SI", [])
+            ]
         elif cur is not None and ident in {"SI", "RC", "CP", "1R", "2R", "2P", "3R", "TC", "FC"}:
             if ident == "SI":
                 cur["msg"][ident] = list(body[:-1])
+                cur["sats"] = [f"G{u:02d}" if u <= 37 else f"?{u}" for u in body[:-1]]
             else:
                 kind = {"RC": "d", "TC": "H", "FC": "H"}.get(ident, "f")
                 size = struct.calcsize(kind)
@@ -121,8 +128,8 @@ def roundtrip(obs: Path, out: Path, navs: list[str]) -> None:
     for ep in _read_rinex(obs):
         t = ep["epoch_utc"][11:19]
         for item in ep["satellites"]:
-            if item["satellite"].startswith("G"):
-                src[(t, int(item["satellite"][1:]))] = item["observations"]
+            if item["satellite"][:1] in "GR":
+                src[(t, item["satellite"])] = item["observations"]
     worst = defaultdict(float)
     arcs = defaultdict(list)
     compared = 0
@@ -130,7 +137,8 @@ def roundtrip(obs: Path, out: Path, navs: list[str]) -> None:
         tod = ep["tod"] / 1000
         t = f"{int(tod // 3600):02d}:{int(tod % 3600 // 60):02d}:{int(tod % 60):02d}"
         m = ep["msg"]
-        for k, prn in enumerate(m.get("SI", [])):
+        for k, prn in enumerate(ep.get("sats", [])):
+            usi = m["SI"][k]
             o = src.get((t, prn))
             if o is None:
                 worst["época/satélite ausente no RINEX"] += 1
@@ -138,7 +146,12 @@ def roundtrip(obs: Path, out: Path, navs: list[str]) -> None:
             pr = m["RC"][k] * C
             worst["C1 (m)"] = max(worst["C1 (m)"], abs(pr - o["C1"]))
             worst["P2 (m)"] = max(worst["P2 (m)"], abs((m["2R"][k] + m["RC"][k]) * C - o["P2"]))
-            for key, msg, freq in (("L1", "CP", F1), ("L2", "2P", F2)):
+            if prn[0] == "R":
+                ch = usi - 45
+                freqs = (1602.0e6 + ch * 0.5625e6, 1246.0e6 + ch * 0.4375e6)
+            else:
+                freqs = (F1, F2)
+            for key, msg, freq in (("L1", "CP", freqs[0]), ("L2", "2P", freqs[1])):
                 phase = (m[msg][k] + m["RC"][k]) * freq
                 arcs[(prn, key)].append((tod, phase - o[key]))
             compared += 1
@@ -154,7 +167,8 @@ def roundtrip(obs: Path, out: Path, navs: list[str]) -> None:
                 frac = max(frac, abs(seg[0] - round(seg[0])))
                 arcs_count += 1
                 start = i
-    print(f"Satélite-épocas comparadas: {compared}; arcos de fase: {arcs_count}")
+    glo = sum(1 for (p, _k) in arcs if p[0] == "R") // 2
+    print(f"Satélite-épocas comparadas: {compared}; arcos de fase: {arcs_count}; satélites GLONASS: {glo}")
     for k, v in worst.items():
         print(f"  maior diferença {k}: {v:.4f}")
     print(f"  fase: variação dentro do arco {spread:.4f} ciclos; parte não inteira do deslocamento {frac:.4f} ciclos")

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from math import isfinite, pi
 from pathlib import Path
 import struct
 
 from app.services.rinex_nav_satpos_service import parse_rinex_nav_gps
+from app.services.vrs_unified.glonass_nav import parse_glonass_nav
 from .advanced_rinex_observation_reader_service import extract_rinex_observations_for_window
 
 LIGHT_SPEED = 299792458.0
@@ -15,6 +16,11 @@ GPS_L1_HZ = 1575.42e6
 GPS_L2_HZ = 1227.60e6
 GPS_ORIGIN = datetime(1980, 1, 6, tzinfo=timezone.utc)
 GPS_WEEK_SECONDS = 604800
+GLO_L1_BASE, GLO_L1_STEP = 1602.0e6, 0.5625e6
+GLO_L2_BASE, GLO_L2_STEP = 1246.0e6, 0.4375e6
+GPS_UTC_LEAP_SECONDS = 18
+MOSCOW_OFFSET = timedelta(hours=3)
+GLONASS_EPHEMERIS_WINDOW = 1800
 
 
 def _checksum(data: bytes) -> int:
@@ -118,11 +124,69 @@ def _load_navigation(nav_paths: list[str]) -> dict:
     return records
 
 
+def _nav_header(path: str) -> tuple[float, str, str]:
+    """(versão, tipo, sistema) da linha RINEX VERSION / TYPE."""
+    from app.services.rinex_nav_satpos_service import open_navigation_text
+    first = open_navigation_text(path).split("\n", 1)[0]
+    try:
+        version = float(first[:9])
+    except ValueError:
+        version = 0.0
+    return version, first[20:21].upper(), first[40:41].upper()
+
+
+def _encode_glonass_ephemeris(slot: int, rec: dict) -> tuple[datetime, bytes]:
+    toc_msk = rec["toc"] + MOSCOW_OFFSET
+    tb = (toc_msk - toc_msk.replace(hour=0, minute=0, second=0, microsecond=0)).total_seconds()
+    leap_start = date(toc_msk.year - toc_msk.year % 4, 1, 1)
+    day_number = (toc_msk.date() - leap_start).days + 1
+    pos = [v / 1000.0 for v in rec["pos"]]
+    vel = [v / 1000.0 for v in rec["vel"]]
+    acc = [v / 1000.0 for v in rec["acc"]]
+    body = struct.pack(
+        "<BbhiiBBB3d3f3fdff",
+        slot, int(rec["channel"]), day_number, int(tb), int(tb),
+        1 if rec.get("health") else 0, 0, 0,
+        *pos, *vel, *acc, 0.0, rec["tau_n"], rec["gamma_n"],
+    )
+    return rec["toc"], _binary_message(b"NE", body)
+
+
+def _load_glonass(nav_paths: list[str]) -> tuple[dict, dict]:
+    """({slot: {toc_utc: frame}}, {slot: canal de frequência})."""
+    records, channels = defaultdict(dict), {}
+    for path in dict.fromkeys(nav_paths):
+        try:
+            version, kind, system = _nav_header(path)
+        except OSError:
+            continue
+        is_glonass = (version < 3 and kind == "G") or (version >= 3 and kind == "N" and system in "RM")
+        if not is_glonass:
+            continue
+        try:
+            parsed = parse_glonass_nav(path)
+        except (OSError, ValueError):
+            continue
+        for sat, recs in parsed.items():
+            slot = int(sat[1:])
+            for rec in recs:
+                if rec.get("channel") is None or rec.get("health") or not 1 <= slot <= 32:
+                    continue
+                try:
+                    toc, frame = _encode_glonass_ephemeris(slot, rec)
+                except (KeyError, ValueError, TypeError, OverflowError, struct.error):
+                    continue
+                records[slot][toc] = frame
+                channels[slot] = int(rec["channel"])
+    return records, channels
+
+
 def write_advanced_tps_from_rinex(
     rinex_path: Path, output_path: Path, nav_paths: list[str], receiver_key: str,
 ) -> dict:
     xyz, marker, epochs = _parse_session(rinex_path)
     nav = _load_navigation(nav_paths)
+    glo_nav, glo_channels = _load_glonass(nav_paths)
     if not nav:
         raise ValueError("A exportação TPS precisa de um NAV GPS de radiodifusão utilizável, mesmo se a VRS usou SP3 ou CLK.")
 
@@ -154,7 +218,7 @@ def write_advanced_tps_from_rinex(
     # RINEX esse valor pode ficar grande e perder ciclos. Um inteiro constante
     # por arco é absorvido pela ambiguidade e não muda a solução.
     phase_shift = {}
-    stats = {"epochs": 0, "skipped_epochs": 0, "dropped_no_nav": Counter(), "partial_p1": 0, "partial_c2": 0}
+    stats = {"epochs": 0, "skipped_epochs": 0, "dropped_no_nav": Counter(), "partial_p1": 0, "partial_c2": 0, "glonass": 0}
 
     with output_path.open("wb") as file:
         file.write(b"\r\n".join(header) + b"\r\n")
@@ -168,45 +232,64 @@ def write_advanced_tps_from_rinex(
                 raise ValueError("As épocas da VRS precisam ser crescentes.")
 
             rows = []
-            gps_nav = {}
+            epoch_nav = []
+            time_utc = time.replace(tzinfo=None) - timedelta(seconds=GPS_UTC_LEAP_SECONDS)
             for item in epoch["satellites"]:
                 sat = item["satellite"]
-                if not sat.startswith("G"):
+                system, number = sat[:1], int(sat[1:])
+                if system not in "GR":
                     continue
                 obs = item["observations"]
                 code1, code2 = obs.get("C1"), obs.get("P2")
                 phase1, phase2 = obs.get("L1"), obs.get("L2")
                 if not all(v is not None and isfinite(v) and v != 0 for v in (code1, code2, phase1, phase2)):
                     continue
-                prn = int(sat[1:])
-                candidates = nav.get(prn)
-                toe = min(candidates, key=lambda value: abs(gps_seconds - value)) if candidates else None
-                if toe is None or abs(gps_seconds - toe) > 7200:
-                    stats["dropped_no_nav"][sat] += 1
-                    continue
-                gps_nav[prn] = (toe, candidates[toe])
-                rows.append((prn, obs, code1, code2, phase1, phase2))
+                if system == "G":
+                    candidates = nav.get(number)
+                    toe = min(candidates, key=lambda value: abs(gps_seconds - value)) if candidates else None
+                    if toe is None or abs(gps_seconds - toe) > 7200:
+                        stats["dropped_no_nav"][sat] += 1
+                        continue
+                    usi, f1, f2 = number, GPS_L1_HZ, GPS_L2_HZ
+                else:
+                    candidates = glo_nav.get(number)
+                    toc = min(candidates, key=lambda value: abs((time_utc - value).total_seconds())) if candidates else None
+                    if toc is None or abs((time_utc - toc).total_seconds()) > GLONASS_EPHEMERIS_WINDOW:
+                        stats["dropped_no_nav"][sat] += 1
+                        continue
+                    channel = glo_channels[number]
+                    usi = channel + 45
+                    f1 = GLO_L1_BASE + channel * GLO_L1_STEP
+                    f2 = GLO_L2_BASE + channel * GLO_L2_STEP
+                    toe = toc
+                epoch_nav.append((sat, toe, candidates[toe]))
+                rows.append((sat, usi, number, f1, f2, obs, code1, code2, phase1, phase2))
 
-            if len(rows) < 4:
+            if sum(1 for row in rows if row[0][0] == "G") < 4 and len(rows) < 5:
                 stats["skipped_epochs"] += 1
                 continue
+            # GREIS: GPS antes de GLONASS, como nos arquivos dos receptores.
+            rows.sort(key=lambda row: (row[0][0] != "G", row[2]))
 
             elapsed = (time - previous_time).total_seconds() if previous_time else 0
-            prns, ca, l1, p1, p2, l2, c2 = [], [], [], [], [], [], []
-            for prn, obs, code1, code2, phase1, phase2 in rows:
-                continuous = prn in previous_prns
-                tracking[prn] = min(65534, tracking[prn] + round(elapsed)) if continuous else 0
+            usis, slots, ca, l1, p1, p2, l2, c2, keys = [], [], [], [], [], [], [], [], []
+            for sat, usi, number, f1, f2, obs, code1, code2, phase1, phase2 in rows:
+                continuous = sat in previous_prns
+                tracking[sat] = min(65534, tracking[sat] + round(elapsed)) if continuous else 0
                 ref = code1 / LIGHT_SPEED
-                if not continuous or prn not in phase_shift:
-                    phase_shift[prn] = (
-                        round(phase1 - code1 * GPS_L1_HZ / LIGHT_SPEED),
-                        round(phase2 - code1 * GPS_L2_HZ / LIGHT_SPEED),
+                if not continuous or sat not in phase_shift:
+                    phase_shift[sat] = (
+                        round(phase1 - code1 * f1 / LIGHT_SPEED),
+                        round(phase2 - code1 * f2 / LIGHT_SPEED),
                     )
-                shift1, shift2 = phase_shift[prn]
-                prns.append(prn)
+                shift1, shift2 = phase_shift[sat]
+                keys.append(sat)
+                usis.append(usi)
+                if sat[0] == "R":
+                    slots.append(number)
                 ca.append(ref)
-                l1.append((phase1 - shift1) / GPS_L1_HZ - ref)
-                l2.append((phase2 - shift2) / GPS_L2_HZ - ref)
+                l1.append((phase1 - shift1) / f1 - ref)
+                l2.append((phase2 - shift2) / f2 - ref)
                 p2.append(code2 / LIGHT_SPEED - ref)
                 value = obs.get("P1")
                 p1.append(value / LIGHT_SPEED - ref if value else None)
@@ -217,10 +300,14 @@ def write_advanced_tps_from_rinex(
             if time.date() != previous_date:
                 frames.append(_binary_message(b"RD", struct.pack("<HBBB", time.year, time.month, time.day, 0)))
             frames.extend((
-                _binary_message(b"SI", bytes(prns)),
-                _array(b"FC", "H", [0x8353] * len(prns)),
+                _binary_message(b"SI", bytes(usis)),
+            ))
+            if slots:
+                frames.append(_binary_message(b"NN", bytes(slots)))
+            frames.extend((
+                _array(b"FC", "H", [0x8353] * len(usis)),
                 _array(b"RC", "d", ca),
-                _array(b"TC", "H", [tracking[prn] for prn in prns]),
+                _array(b"TC", "H", [tracking[sat] for sat in keys]),
                 _array(b"CP", "f", l1),
             ))
             # Uma mensagem GREIS cobre todos os satélites do [SI]; sem o valor
@@ -238,13 +325,14 @@ def write_advanced_tps_from_rinex(
                 _binary_message(b"PV", struct.pack("<3d5fB", *xyz, 8., 0., 0., 0., 0., 1)),
                 _binary_message(b"ST", struct.pack("<IB", millis, 1)),
             ))
-            for prn, (toe, frame) in gps_nav.items():
-                if emitted_nav.get(prn) != toe:
+            for sat, toe, frame in epoch_nav:
+                if emitted_nav.get(sat) != toe:
                     frames.append(frame)
-                    emitted_nav[prn] = toe
+                    emitted_nav[sat] = toe
             file.write(b"\n".join(frames) + b"\n")
             stats["epochs"] += 1
-            previous_prns, previous_time, previous_date = set(prns), time, time.date()
+            stats["glonass"] += len(slots)
+            previous_prns, previous_time, previous_date = set(keys), time, time.date()
     if stats["epochs"] < 2:
         raise ValueError("A VRS precisa de pelo menos duas épocas com 4 ou mais GPS com C1, P2, L1, L2 e efeméride.")
     return {
@@ -253,6 +341,7 @@ def write_advanced_tps_from_rinex(
         "satellites_without_nav": sorted(stats["dropped_no_nav"]),
         "epochs_without_p1": stats["partial_p1"],
         "epochs_without_c2": stats["partial_c2"],
+        "glonass_observations": stats["glonass"],
     }
 
 
