@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 from datetime import date
+import filecmp
 import io
 import zipfile
 import json
 import base64
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -42,6 +45,7 @@ class AdvancedProcessPayload(BaseModel):
     start_time: str
     end_time: str
     advanced_config: AdvancedConfigPayload
+    export_topcon_tps: bool = False
 
 
 def _decode_optional_base64(value: str | None) -> str | None:
@@ -196,6 +200,7 @@ def process_job_advanced(
             profile_config=payload.advanced_config.model_dump(),
             earthdata_username=earthdata_username,
             earthdata_password=earthdata_password,
+            export_topcon_tps=payload.export_topcon_tps,
         )
 
         return {
@@ -284,6 +289,23 @@ def advanced_rinex_export_name(marker: str | None, session_date: str | None) -> 
         return f"{code}.obs"
 
 
+def latest_matching_tps(results: Path, obs_path: Path) -> Path | None:
+    """TPS mais recente cuja sessão é a mesma do RINEX publicado."""
+    exports = results / "exports"
+    if not exports.is_dir():
+        return None
+    candidates = sorted(
+        (p for p in exports.glob("*/ORBITBASE_VRS.tps") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for tps in candidates:
+        twin = tps.with_suffix(".obs")
+        if twin.is_file() and filecmp.cmp(twin, obs_path, shallow=False):
+            return tps
+    return None
+
+
 def build_advanced_export_zip(job_root: Path, rinex_name: str) -> bytes | None:
     results = job_root / "results"
     obs_path = results / "ADVANCED_BASE.obs"
@@ -293,6 +315,9 @@ def build_advanced_export_zip(job_root: Path, rinex_name: str) -> bytes | None:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(obs_path, arcname=rinex_name)
+        tps_path = latest_matching_tps(results, obs_path)
+        if tps_path is not None:
+            zf.write(tps_path, arcname=f"{Path(rinex_name).stem}.tps")
         for name in ADVANCED_EXPORT_FILES:
             path = results / name
             if path.is_file():
@@ -329,4 +354,32 @@ def export_job_advanced(
         io.BytesIO(payload),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/{job_id}/advanced-export/{export_id}/{file_format}")
+def download_advanced_export(
+    job_id: int,
+    export_id: UUID,
+    file_format: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    job = db.query(VRSJob).filter(
+        VRSJob.id == job_id, VRSJob.user_id == current_user.id,
+    ).first()
+    if not job or file_format not in {"tps", "obs"}:
+        raise HTTPException(status_code=404, detail="Exportação não encontrada.")
+
+    filename = f"ORBITBASE_VRS.{file_format}"
+    path = (
+        Path(__file__).resolve().parents[2] / "storage" / "processing"
+        / f"job_{job_id}_advanced" / "results" / "exports" / str(export_id) / filename
+    )
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Exportação não encontrada.")
+
+    return FileResponse(
+        path, filename=f"ORBITBASE_VRS_{job_id}.{file_format}",
+        media_type="application/octet-stream",
     )

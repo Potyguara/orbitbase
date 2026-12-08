@@ -3,6 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from math import cos, radians, sin, sqrt
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 import json
 
 from app.services.vrs_processing_service import (
@@ -36,6 +39,7 @@ from .advanced_rinex_writer_service import (
     write_advanced_debug_seed,
     write_advanced_rinex_from_seed,
 )
+from .advanced_tps_export import write_advanced_tps_from_rinex
 from .advanced_validation_service import validate_advanced_seed
 from .advanced_window_service import (
     build_advanced_requested_window,
@@ -503,6 +507,7 @@ def process_real_vrs_advanced(
     profile_config: dict | None = None,
     earthdata_username: str | None = None,
     earthdata_password: str | None = None,
+    export_topcon_tps: bool = False,
 ) -> dict:
     storage_root = Path(__file__).resolve().parents[3] / "storage"
     job_root = storage_root / "processing" / f"job_{job.id}_advanced"
@@ -1271,25 +1276,61 @@ def process_real_vrs_advanced(
     )
 
     reference_rinex_path = prepared_candidates[0]["rinex_path"]
-    output_path = write_advanced_rinex_from_seed(
-        reference_rinex_path=reference_rinex_path,
-        output_path=str(result_root / "ADVANCED_BASE.obs"),
-        advanced_seed=final_seed,
-        marker_name=(getattr(job, "output_marker_name", None) or "ADVBASE"),
-        receiver_brand=cfg["receiver_brand"],
-        receiver_model=cfg["receiver_model"],
-        receiver_version=cfg["receiver_version"],
-        antenna_model=cfg["antenna_model"],
-        approx_position_xyz=approx_position_xyz,
-        antenna_delta_hen=(0.0, 0.0, 0.0),
-        interval_seconds=_extract_interval_seconds(
-            final_seed,
-            float(cfg.get("target_step_seconds", 1) or 1),
-        ),
-        require_phase_observables=output_profile["writer_require_phase_observables"],
-        output_systems=output_profile["allowed_systems"],
-        forced_obs_types=["C1", "P1", "L1", "C2", "P2", "L2"],
-    )
+    output_path = str(result_root / "ADVANCED_BASE.obs")
+    tps_export = None
+    with TemporaryDirectory(dir=result_root) as staging:
+        staging_root = Path(staging)
+        staged_rinex = staging_root / Path(output_path).name
+        write_advanced_rinex_from_seed(
+            reference_rinex_path=reference_rinex_path,
+            output_path=str(staged_rinex),
+            advanced_seed=final_seed,
+            marker_name=(getattr(job, "output_marker_name", None) or "ADVBASE"),
+            receiver_brand=cfg["receiver_brand"],
+            receiver_model=cfg["receiver_model"],
+            receiver_version=cfg["receiver_version"],
+            antenna_model=cfg["antenna_model"],
+            approx_position_xyz=approx_position_xyz,
+            antenna_delta_hen=(0.0, 0.0, 0.0),
+            interval_seconds=_extract_interval_seconds(
+                final_seed,
+                float(cfg.get("target_step_seconds", 1) or 1),
+            ),
+            require_phase_observables=output_profile["writer_require_phase_observables"],
+            output_systems=output_profile["allowed_systems"],
+            forced_obs_types=["C1", "P1", "L1", "C2", "P2", "L2"],
+        )
+        canonical_rinex = staging_root / "publish.obs"
+        copyfile(staged_rinex, canonical_rinex)
+        canonical_rinex.replace(output_path)
+
+        if export_topcon_tps:
+            if validation["status"] != "completed" or not output_profile["writer_require_phase_observables"]:
+                tps_export = {"status": "unavailable", "detail": (
+                    "TPS precisa de uma VRS GPS com código e fase L1/L2 validada. "
+                    "Use o perfil com fase para gerar o arquivo Topcon."
+                )}
+            else:
+                nav_paths = [
+                    item["nav_path"] for item in nav_context if item.get("nav_path")
+                ]
+                export_id = uuid4()
+                payload_dir = staging_root / str(export_id)
+                payload_dir.mkdir()
+                try:
+                    tps_report = write_advanced_tps_from_rinex(
+                        staged_rinex, payload_dir / "ORBITBASE_VRS.tps",
+                        nav_paths, f"{job.id}:{export_id}",
+                    )
+                    staged_rinex.replace(payload_dir / "ORBITBASE_VRS.obs")
+                    exports_root = result_root / "exports"
+                    exports_root.mkdir(exist_ok=True)
+                    payload_dir.rename(exports_root / str(export_id))
+                    tps_export = {"status": "ready", "id": str(export_id), **tps_report}
+                except ValueError as exc:
+                    tps_export = {"status": "unavailable", "detail": str(exc)}
+                except OSError:
+                    tps_export = {"status": "unavailable", "detail": "Não foi possível gravar o arquivo TPS."}
 
     debug_report = {
         "job_id": job.id,
@@ -1326,6 +1367,7 @@ def process_real_vrs_advanced(
         "final_seed_json_path": final_seed_json_path,
         "final_seed_selection": final_seed_selection,
         "output_path": output_path,
+        "tps_export": tps_export,
         "ppp_filter_diagnostics": ppp_filter_diagnostics,
     }
 
@@ -1351,6 +1393,7 @@ def process_real_vrs_advanced(
         "mode": "advanced_experimental",
         "output_profile": output_profile,
         "output_path": output_path,
+        "tps_export": tps_export,
         "debug_report_path": debug_report_path,
         "pre_ppp_seed_json_path": pre_ppp_seed_json_path,
         "post_ppp_seed_json_path": post_ppp_seed_json_path,

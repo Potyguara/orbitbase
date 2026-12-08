@@ -87,6 +87,7 @@
       statusClass = "ob-badge ob-badge-ok";
     }
     const dis = ready ? "" : "disabled";
+    const tpsDis = ready && st?.tps_ready ? "" : "disabled";
     return `
       <article class="ob-job" data-job-id="${job.id}">
         <div class="ob-job-main">
@@ -107,6 +108,7 @@
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'rinex', this)">RINEX</button>
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'rbmc', this)">RBMC</button>
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'ephemeris', this)">EFEMÉRIDES</button>
+            <button class="ob-btn ob-btn-dl" type="button" ${tpsDis} title="Base no formato bruto Topcon (.tps)" onclick="obDownload(${job.id}, 'tps', this)">TOPCON .TPS</button>
           </div>
         </div>
       </article>`;
@@ -143,7 +145,7 @@
     if (text) box._timer = setTimeout(() => box.classList.remove("ob-download-notice-show"), isError ? 9000 : 4000);
   }
 
-  const LABELS = { rinex: "RINEX", rbmc: "RBMC", ephemeris: "EFEMÉRIDES" };
+  const LABELS = { rinex: "RINEX", rbmc: "RBMC", ephemeris: "EFEMÉRIDES", tps: "TOPCON .TPS" };
 
   window.obDownload = async function (jobId, kind, button) {
     const btn = button || (window.event && window.event.currentTarget) || null;
@@ -208,6 +210,7 @@
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'rinex', this)">RINEX</button>
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'rbmc', this)">RBMC</button>
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'ephemeris', this)">EFEMÉRIDES</button>
+        <button class="ob-btn ob-btn-dl" type="button" title="Base no formato bruto Topcon (.tps)" onclick="obDownload(${jobId}, 'tps', this)">TOPCON .TPS</button>
       </div>`;
   }
 

@@ -687,6 +687,29 @@ def receiver_header(
     }
 
 
+def tps_path_for(rinex_path: Path) -> Path:
+    """BASE2320.26o -> BASE2320.tps (mesmo nome do RINEX, extensão do Topcon)."""
+    return rinex_path.with_name(rinex_path.name.split(".")[0] + ".tps")
+
+
+def export_unified_tps(rinex_path: Path, nav_paths: list, receiver_key: str) -> dict:
+    """Gera o .tps (Topcon GREIS) da mesma sessão do RINEX. Falha não derruba a base."""
+    from app.services.vrs_advanced.advanced_tps_export import write_advanced_tps_from_rinex
+
+    target = tps_path_for(rinex_path)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        report = write_advanced_tps_from_rinex(
+            rinex_path, tmp, [str(p) for p in nav_paths if p], receiver_key
+        )
+        tmp.replace(target)
+        return {"status": "ready", "path": str(target), **report}
+    except (ValueError, OSError, KeyError) as exc:
+        tmp.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        return {"status": "unavailable", "detail": str(exc)}
+
+
 def _finish_unified(
     job, results_dir: Path, epochs, skipped, target_xyz, start_local, end_local,
     start_utc, end_utc, step_seconds, extra: dict, receiver: dict | None = None,
@@ -720,8 +743,13 @@ def _finish_unified(
     nav_outputs = _copy_navigation_files(
         results_dir, rinex_name, extra.get("nav_paths") or [extra.get("nav_path")]
     )
+    _write_progress(results_dir, 95, "tps", "Gravando base Topcon (.tps)")
+    tps_export = export_unified_tps(
+        Path(output_path), nav_outputs or extra.get("nav_paths") or [], f"unified:{job.id}"
+    )
     summary = {
         "engine": "unified_v1",
+        "tps_export": tps_export,
         "receiver": receiver,
         "navigation_files": nav_outputs,
         "step_seconds": step_seconds,

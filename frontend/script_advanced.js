@@ -160,6 +160,7 @@ function buildAdvancedPayload() {
     session_date: document.getElementById("advanced-session-date")?.value || "",
     start_time: document.getElementById("advanced-start-time")?.value.trim() || "",
     end_time: document.getElementById("advanced-end-time")?.value.trim() || "",
+    export_topcon_tps: document.getElementById("advanced-export-topcon-tps")?.checked || false,
     advanced_config: {
       target_step_seconds: Number(
         document.getElementById("advanced-step-seconds")?.value || 1
@@ -308,6 +309,37 @@ async function uploadAdvancedEphemeris(jobId, sessionDate, files) {
   };
 }
 
+function renderAdvancedExports(jobId, result) {
+  const panel = document.getElementById("advanced-exports");
+  if (!panel) return;
+  const ready = result?.status === "ready" && result.id;
+  panel.classList.toggle("hidden", !ready);
+
+  for (const format of ["tps", "obs"]) {
+    const button = document.getElementById(`advanced-download-${format}`);
+    if (!button) continue;
+    button.onclick = ready ? async () => {
+      try {
+        const response = await fetch(
+          `${API_BASE}/jobs/${jobId}/advanced-export/${result.id}/${format}`,
+          { headers: getAuthHeaders(false) },
+        );
+        if (!response.ok) throw new Error("Não foi possível baixar a exportação.");
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `ORBITBASE_VRS_${jobId}.${format}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) {
+        showAdvancedMessage(error.message, true);
+      }
+    } : null;
+  }
+}
+
 async function processAdvancedJob(jobId) {
   const payload = buildAdvancedPayload();
   const sp3Files = getAdvancedSp3Files();
@@ -315,6 +347,7 @@ async function processAdvancedJob(jobId) {
   validateAdvancedForm(jobId, payload);
 
   clearAdvancedMessage();
+  renderAdvancedExports(jobId, null);
   stopAdvancedPolling();
 
   const wantsPreciseEphemeris = !!payload.advanced_config.use_precise_ephemeris;
@@ -351,7 +384,18 @@ async function processAdvancedJob(jobId) {
 
     await pollAdvancedProgress(jobId);
 
-    showAdvancedMessage(result.message || "Processamento avançado concluído.");
+    const exportResult = result?.result?.tps_export;
+    renderAdvancedExports(jobId, exportResult);
+    let tpsNote = "";
+    if (exportResult?.status === "ready") {
+      const notes = [];
+      if (exportResult.skipped_epochs) notes.push(`${exportResult.skipped_epochs} época(s) com menos de 4 GPS completos ficaram fora do TPS`);
+      if (exportResult.satellites_without_nav?.length) notes.push(`sem efeméride: ${exportResult.satellites_without_nav.join(", ")}`);
+      if (notes.length) tpsNote = ` TPS gerado (${notes.join("; ")}).`;
+    }
+    showAdvancedMessage(exportResult?.status === "unavailable"
+      ? `RINEX gerado. Exportação TPS indisponível. ${exportResult.detail}`
+      : (result.message || "Processamento avançado concluído.") + tpsNote);
     return result;
   } catch (error) {
     stopAdvancedPolling();

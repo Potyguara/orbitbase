@@ -146,6 +146,14 @@
             </div>
           </div>
 
+          <div class="form-field">
+            <label>
+              <input id="advanced-export-topcon-tps" type="checkbox" />
+              Gerar também base Topcon (.TPS)
+            </label>
+            <small>Exportação GPS L1/L2 da base virtual. Ative a opção de fase e use um NAV de radiodifusão.</small>
+          </div>
+
           <div class="job-actions">
             <button id="advanced-process-btn" type="submit" class="btn btn-primary">
               Processar modo avançado
@@ -171,6 +179,10 @@
           Motor único: usa a correção de rede do modo básico e gera a base com os horários
           exatos e o intervalo informados acima (1, 5, 10, 15 ou 30 s).
         </p>
+        <div id="advanced-exports" class="job-actions hidden">
+          <button id="advanced-download-tps" type="button" class="btn">Baixar base Topcon (.TPS)</button>
+          <button id="advanced-download-obs" type="button" class="btn">Baixar RINEX da mesma sessão</button>
+        </div>
       </section>
 
       <section class="dashboard-card dashboard-card-full">
@@ -197,6 +209,6 @@
     </div>
   </main>
 
-  <script src="./script_advanced.js?v=802"></script>
+  <script src="./script_advanced.js?v=803"></script>
 </body>
 </html>
