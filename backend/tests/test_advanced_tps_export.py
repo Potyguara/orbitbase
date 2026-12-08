@@ -173,3 +173,22 @@ def test_unified_engine_writes_tps_next_to_rinex(tmp_path):
     assert current_tps(rinex) is None
     failed = export_unified_tps(rinex, [], "unified:1")
     assert failed["status"] == "unavailable" and not (tmp_path / "BASE2320.tps").exists()
+
+
+def test_header_uses_vrs_equipment_without_comments(tmp_path):
+    obs, nav = _write_case(tmp_path)
+    text = obs.read_text().replace(
+        "VRSB                                                        MARKER NAME\n",
+        "VRSB                                                        MARKER NAME\n"
+        "O0IZ4RS5R82         Topcon HIPER_SR     4.8 HSR             REC # / TYPE / VERS\n"
+        "1064-12234          TPSHIPER_SR     NONE                    ANT # / TYPE\n",
+    )
+    obs.write_text(text)
+    tps = tmp_path / "out.tps"
+    write_advanced_tps_from_rinex(obs, tps, [str(nav)], "t")
+    params = [body for ident, body in tps_check.iter_messages(tps.read_bytes()) if ident in ("JP", "PM")]
+    joined = b"\n".join(params)
+    assert params[0].startswith(b"RLOGF JPS HIPER_SR Receiver Log File")
+    assert b'rcv/id="O0IZ4RS5R82"' in joined and b'rcv/sn="HiPer SR 1064-12234"' in joined
+    assert b'rcv/ver/main="4.8 HSR"' in joined and b'rcv/ver/board="B110_5"' in joined
+    assert b"VRS" not in joined and b"ORBITBASE" not in joined.upper()

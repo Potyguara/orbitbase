@@ -45,7 +45,7 @@ def _array(identifier: bytes, kind: str, values: list) -> bytes:
     return _binary_message(identifier, struct.pack(f"<{len(values)}{kind}", *values))
 
 
-def _parse_session(path: Path) -> tuple[tuple, str, list]:
+def _parse_session(path: Path) -> tuple[tuple, dict, list]:
     header = {}
     with path.open(encoding="utf-8") as handle:
         for line in handle:
@@ -72,7 +72,7 @@ def _parse_session(path: Path) -> tuple[tuple, str, list]:
     # The RINEX writer labels its calendar fields GPS. The reader attaches a
     # UTC tzinfo to those fields without converting them. Preserve the fields.
     data = extract_rinex_observations_for_window(path, timestamp(first), timestamp(last))
-    return xyz, header.get("MARKER NAME", "").strip(), data["epochs"]
+    return xyz, header, data["epochs"]
 
 
 def _encode_ephemeris(prn: int, nav: dict) -> tuple[float, bytes]:
@@ -122,6 +122,59 @@ def _load_navigation(nav_paths: list[str]) -> dict:
                     continue
                 records[prn][toe] = frame
     return records
+
+
+# Placa e prefixo do serial como os próprios receptores gravam no .tps
+# (conferido em logs reais HiPer e HiPer SR). Outros modelos usam o HiPer SR.
+TOPCON_MODELS = {
+    "HIPER_SR": ("B110_5", "HiPer SR "),
+    "HIPER": ("HGGDT_7", ""),
+}
+DEFAULT_MODEL = "HIPER_SR"
+DEFAULT_FIRMWARE = "4.8 HSR"
+
+
+def _ascii(text: str) -> bytes:
+    return "".join(c for c in text if 32 <= ord(c) < 127 and c not in '"{}').strip().encode("ascii")
+
+
+def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
+    """Cabeçalho padrão de um log Topcon com o mesmo equipamento do RINEX da VRS.
+
+    REC # (ID interno da placa, rcv/id), REC TYPE (modelo), REC VERS (firmware)
+    e ANT # (serial do rótulo) vêm do cabeçalho RINEX gerado para o job, que é
+    preenchido com o equipamento escolhido pelo usuário.
+    """
+    rec = rinex_header.get("REC # / TYPE / VERS", "")
+    ant = rinex_header.get("ANT # / TYPE", "")
+    number, rtype, version = rec[0:20].strip(), rec[20:40].strip(), rec[40:60].strip()
+    label_serial = ant[0:20].strip()
+
+    words = rtype.upper().replace("-", "_").split()
+    if words and words[0] in ("TOPCON", "TPS", "JPS", "JAVAD"):
+        words = words[1:]
+    model = "_".join(words)
+    if model not in TOPCON_MODELS:
+        model = DEFAULT_MODEL
+    board, sn_prefix = TOPCON_MODELS[model]
+
+    placeholders = {"", "VRS", "ORBITBASE VRS", "VIRTUAL"}
+    if number.upper() in placeholders:
+        number = "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
+    firmware = version if version and not version.upper().startswith(("ORBITBASE", "1.0", "0.1")) else DEFAULT_FIRMWARE
+    serial = label_serial if label_serial.upper() not in placeholders else number
+
+    identifier = _ascii(number)[:11]
+    return [
+        b"JP055RLOGF" + f" JPS {model} Receiver Log File".encode("ascii").ljust(80),
+        b"MF009JP010008F",
+        _parameter(b'rcv/ver/main="' + _ascii(firmware) + b'",'),
+        _parameter(b'rcv/id="' + identifier + b'",'),
+        _parameter(b'rcv/ver/board="' + board.encode("ascii") + b'",'),
+        _parameter(b'rcv/sn="' + sn_prefix.encode("ascii") + _ascii(serial) + b'",'),
+        _parameter(b"/cur/stream={0,/cur/file/a}"),
+        _parameter(b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
+    ]
 
 
 def _nav_header(path: str) -> tuple[float, str, str]:
@@ -184,30 +237,13 @@ def _load_glonass(nav_paths: list[str]) -> tuple[dict, dict]:
 def write_advanced_tps_from_rinex(
     rinex_path: Path, output_path: Path, nav_paths: list[str], receiver_key: str,
 ) -> dict:
-    xyz, marker, epochs = _parse_session(rinex_path)
+    xyz, rinex_header, epochs = _parse_session(rinex_path)
     nav = _load_navigation(nav_paths)
     glo_nav, glo_channels = _load_glonass(nav_paths)
     if not nav:
         raise ValueError("A exportação TPS precisa de um NAV GPS de radiodifusão utilizável, mesmo se a VRS usou SP3 ou CLK.")
 
-    product = b" JPS HIPER_SR Receiver Log File | ORBITBASE VRS VIRTUAL"
-    origin = _encode_marker(marker)
-    receiver_id = "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
-    identifier = receiver_id.encode("ascii")
-    # Topcon Tools 8.2.3 expects the HiPer SR family envelope. The marker,
-    # serial and firmware description identify this as a virtual export.
-    serial = b"HiPer SR VRS " + identifier
-    header = [
-        b"JP055RLOGF" + product.ljust(80),
-        b"MF009JP010008F",
-        _parameter(b'rcv/ver/main="4.8 HSR OrbitBase VRS",'),
-        _parameter(b'rcv/id="' + identifier + b'",'),
-        _parameter(b'rcv/ver/board="B110_5",'),
-        _parameter(b'rcv/sn="' + serial + b'",'),
-        _parameter(b"/cur/stream={0,/cur/file/a}"),
-        _parameter(b'/par={note={{"VRS VIRTUAL ORBITBASE","' + origin
-                   + b'","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
-    ]
+    header = _receiver_header(rinex_header, receiver_key)
     tracking = Counter()
     previous_prns = set()
     previous_time = None
@@ -345,5 +381,3 @@ def write_advanced_tps_from_rinex(
     }
 
 
-def _encode_marker(marker: str) -> bytes:
-    return "".join(c for c in marker if c.isascii() and (c.isalnum() or c in "-_ ")).encode("ascii")[:24]
