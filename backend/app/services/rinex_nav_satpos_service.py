@@ -145,18 +145,8 @@ def _split_fixed_width_values(line: str, width: int = 19) -> list[float | None]:
     values: list[float | None] = []
     for i in range(0, len(line), width):
         chunk = line[i : i + width]
-        if not chunk.strip():
-            continue
         values.append(_rinex_float(chunk.strip()))
     return values
-
-
-def _cont_values(line: str) -> list[float | None]:
-    """
-    Linhas 2..8 do bloco NAV RINEX 2.x:
-    os 4 campos numéricos ocupam 19 caracteres e começam na coluna 4.
-    """
-    return _split_fixed_width_values(line[3:] if len(line) > 3 else "")
 
 
 def parse_rinex_nav_gps(nav_file_path: str) -> dict[str, list[dict]]:
@@ -180,6 +170,13 @@ def parse_rinex_nav_gps(nav_file_path: str) -> dict[str, list[dict]]:
     if end_header_idx is None:
         raise ValueError("END OF HEADER não encontrado no NAV.")
 
+    version = float(lines[0][:9])
+    rinex2 = 2 <= version < 3
+    if not 2 <= version < 4 or lines[0][20:21] != "N":
+        return {}
+    data_column = 22 if rinex2 else 23
+    continuation_column = 3 if rinex2 else 4
+
     records_by_sat: dict[str, list[dict]] = {}
     i = end_header_idx + 1
     gps_blocks = 0
@@ -192,19 +189,21 @@ def parse_rinex_nav_gps(nav_file_path: str) -> dict[str, list[dict]]:
             i += 1
             continue
 
-        if i + 7 >= len(lines):
-            break
-
-        prn_token = line[:3].strip()
+        prn_token = ("G" + line[:2].strip()) if rinex2 else line[:3].strip()
         sat_id = _normalize_satellite_id(prn_token)
-
-        if not sat_id or not sat_id.startswith("G"):
-            i += 8
+        if not sat_id:
+            i += 1
+            continue
+        block_length = {"R": 5 if version >= 3.05 else 4, "S": 4}.get(sat_id[0], 8)
+        if i + block_length > len(lines):
+            break
+        if not sat_id.startswith("G"):
+            i += block_length
             continue
 
         gps_blocks += 1
 
-        head = line[3:22].split()
+        head = line[2 if rinex2 else 3:data_column].split()
         toc = _parse_nav_datetime(head[:6]) if len(head) >= 6 else None
 
         if toc is None:
@@ -212,14 +211,14 @@ def parse_rinex_nav_gps(nav_file_path: str) -> dict[str, list[dict]]:
             i += 8
             continue
 
-        line1_vals = _split_fixed_width_values(line[22:])
-        line2_vals = _cont_values(lines[i + 1])
-        line3_vals = _cont_values(lines[i + 2])
-        line4_vals = _cont_values(lines[i + 3])
-        line5_vals = _cont_values(lines[i + 4])
-        line6_vals = _cont_values(lines[i + 5])
-        line7_vals = _cont_values(lines[i + 6])
-        line8_vals = _cont_values(lines[i + 7])
+        line1_vals = _split_fixed_width_values(line[data_column:])
+        line2_vals = _split_fixed_width_values(lines[i + 1][continuation_column:])
+        line3_vals = _split_fixed_width_values(lines[i + 2][continuation_column:])
+        line4_vals = _split_fixed_width_values(lines[i + 3][continuation_column:])
+        line5_vals = _split_fixed_width_values(lines[i + 4][continuation_column:])
+        line6_vals = _split_fixed_width_values(lines[i + 5][continuation_column:])
+        line7_vals = _split_fixed_width_values(lines[i + 6][continuation_column:])
+        line8_vals = _split_fixed_width_values(lines[i + 7][continuation_column:])
 
         try:
             record = {
