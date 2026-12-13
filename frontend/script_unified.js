@@ -265,12 +265,13 @@
   function receiverChoice() {
     const eq = selectedEquipment();
     if (!eq) {
-      return { manufacturer: null, type: null, number: null, version: null, antennaType: null, antennaNumber: null };
+      return { manufacturer: null, type: null, number: null, version: null, antennaType: null, antennaNumber: null, serial: null };
     }
     const { maker, model } = splitModel(eq.manufacturer, eq.receiver_type);
     return {
       manufacturer: maker || null, type: model || null, number: eq.board_id || null,
       version: eq.firmware || null, antennaType: eq.antenna_type || null, antennaNumber: eq.antenna_serial || null,
+      serial: eq.label_serial || null,
     };
   }
 
@@ -298,22 +299,37 @@
     const fw = pick(/rcv\/ver\/main="([^"]+)"/);
     let model = pick(/JPS\s+([A-Z0-9_\-]+)\s+Receiver Log File/i);
     if (!model) model = pick(/rcv=\{[^,]+,([A-Z0-9_\-]+),/i);
-    const labelSerial = (sn.match(/([0-9]{3,}[-0-9]*)\s*$/) || [])[1] || "";
-    // firmware: só a versão e a família ("4.7 HSR"), sem a data
-    const firmware = fw.split(/\s+/).slice(0, 2).join(" ");
+    const modelLabel = model.replace(/[_-]/g, " ");
+    const labelSerial = sn.toUpperCase().startsWith(modelLabel.toUpperCase() + " ") && modelLabel
+      ? sn.slice(modelLabel.length).trim()
+      : sn;
+    let antenna = pick(/ref\/ant\/id="([^"]+)"/);
+    if (!antenna) {
+      for (const event of text.matchAll(/(?:^|[\r\n])==([0-9A-F]{3})/g)) {
+        const start = event.index + event[0].length;
+        const size = parseInt(event[1], 16);
+        if (size < 11 || start + size > text.length || text.charCodeAt(start + 4) !== 0) continue;
+        const value = text.slice(start + 5, start + size - 1).replace(/\x00+$/, "");
+        if (value.startsWith("_ANT=")) {
+          antenna = value.slice(5).trim();
+          break;
+        }
+      }
+    }
     return {
-      maker: "Topcon", id, model: model.toUpperCase(), labelSerial, firmware,
-      antenna: model ? `TPS${model.toUpperCase()}` : "",
+      maker: "Topcon", id, model: model.toUpperCase(), labelSerial, firmware: fw,
+      antenna: antenna || (model ? "TPS" + model.toUpperCase() : ""),
+      antennaSerial: pick(/ref\/ant\/sernum="([^"]+)"/),
     };
   }
 
   // Cabeçalho texto dos arquivos CHC (.hcn, "HUACENAV COLLECTED DATA FILE") e
   // ComNav (.cnb, "COMPASS COLLECTED DATA FILE"): linhas "Chave:valor".
   function parseKeyValueHeader(text) {
-    const head = text.slice(0, 4096);
+    const head = text.slice(0, 4096).split("\x00", 1)[0];
     const kv = {};
     head.split(/\r?\n/).forEach((line) => {
-      const m = line.match(/^([A-Za-z #]+?)\s*:\s*([\x20-\x7e]*)$/);
+      const m = line.match(/^([A-Za-z0-9 #_-]+?)\s*:\s*([\x20-\x7e]*)$/);
       if (m && !(m[1].trim().toUpperCase() in kv)) kv[m[1].trim().toUpperCase()] = m[2].trim();
     });
     const isChc = /HUACENAV COLLECTED DATA FILE/i.test(head);
@@ -321,19 +337,21 @@
     if (!isChc && !isComNav && !kv["RECEIVERID"] && !kv["REC #"]) return null;
     const recType = kv["REC TYPE"] || kv["MODEL"] || "";
     const { maker, model } = splitModel("", recType);
-    const antType = (kv["ANT TYPE"] || kv["ANTTYPE"] || "").replace(/\(.*\)/, "").trim();
+    const antType = (kv["ANT TYPE"] || kv.ANTTYPE || "").trim();
     return {
       maker: maker || (isChc ? "CHC" : isComNav ? "ComNav" : ""),
-      id: kv["REC #"] || kv["RECEIVERID"] || "",
-      model: (maker ? model : recType).toUpperCase(),
+      id: kv.RECEIVERID || kv["REC #"] || "",
+      model: maker ? model : recType,
       firmware: kv["REC VERS"] || "",
-      antenna: antType.toUpperCase(),
-      labelSerial: kv["ANT #"] || "",
+      antenna: antType,
+      labelSerial: kv.SERIALNUMBER || kv["SERIAL NUMBER"] || kv.RECEIVERSERIAL
+        || kv["RECEIVER SERIAL"] || kv.RECEIVERSN || kv["RECEIVER SN"] || kv["REC #"] || kv.RECEIVERID || "",
+      antennaSerial: kv["ANT #"] || kv.ANTSERIAL || kv.ANTSN || "",
     };
   }
 
   function parseNativeHeader(text) {
-    if (/rcv\/id="/.test(text)) return parseTpsHeader(text);
+    if (text.startsWith("JP055RLOGF") || /rcv\/(?:id|sn)="/.test(text)) return parseTpsHeader(text);
     return parseKeyValueHeader(text);
   }
 
@@ -369,6 +387,7 @@
     setSelectOrOther("unified-manufacturer", "unified-manufacturer-other", split.maker);
     setVal("unified-receiver", split.model);
     setVal("unified-receiver-number", eq?.board_id);
+    setVal("unified-receiver-serial", eq?.label_serial);
     setVal("unified-receiver-version", eq?.firmware);
     setSelectOrOther("unified-antenna", "unified-antenna-other", eq?.antenna_type);
     setVal("unified-antenna-number", eq?.antenna_serial);
@@ -395,9 +414,10 @@
     const receiver = val("unified-receiver");
     const board = val("unified-receiver-number");
     const name = val("unified-equipment-name") ||
-      [manufacturer, receiver, val("unified-antenna-number") || board].filter(Boolean).join(" ");
+      [manufacturer, receiver, val("unified-receiver-serial") || board].filter(Boolean).join(" ");
     return {
       name, manufacturer, receiver_type: receiver, board_id: board, firmware: val("unified-receiver-version"),
+      label_serial: val("unified-receiver-serial"),
       antenna_type: readSelect("unified-antenna", "unified-antenna-other"),
       antenna_serial: val("unified-antenna-number"),
     };
@@ -475,16 +495,17 @@
       try {
         const buf = await file.slice(0, 65536).arrayBuffer();
         const info = parseNativeHeader(new TextDecoder("latin1").decode(buf));
-        if (!info || !info.id) {
-          if (status) status.textContent = "Não achei o ID do receptor no início deste arquivo.";
+        if (!info || (!info.id && !info.labelSerial && !info.model && !info.antenna)) {
+          if (status) status.textContent = "Não achei os metadados do equipamento no início deste arquivo.";
           return;
         }
         setVal("unified-receiver-number", info.id);
-        if (info.firmware) setVal("unified-receiver-version", info.firmware);
+        setVal("unified-receiver-serial", info.labelSerial);
+        setVal("unified-receiver-version", info.firmware);
         if (info.maker) setSelectOrOther("unified-manufacturer", "unified-manufacturer-other", info.maker);
         if (info.model) setVal("unified-receiver", info.model);
-        if (info.antenna) setSelectOrOther("unified-antenna", "unified-antenna-other", info.antenna);
-        if (info.labelSerial) setVal("unified-antenna-number", info.labelSerial);
+        setSelectOrOther("unified-antenna", "unified-antenna-other", info.antenna);
+        setVal("unified-antenna-number", info.antennaSerial);
         if (!val("unified-equipment-name")) {
           const label = [info.maker, info.model.replace(/_/g, " "), info.labelSerial || info.id];
           setVal("unified-equipment-name", label.filter(Boolean).join(" "));
@@ -560,6 +581,7 @@
             return {
               receiver_manufacturer: c.manufacturer,
               receiver_type: c.type, receiver_number: c.number, receiver_version: c.version,
+              receiver_serial: c.serial,
               antenna_type: c.antennaType, antenna_number: c.antennaNumber,
             };
           })(),

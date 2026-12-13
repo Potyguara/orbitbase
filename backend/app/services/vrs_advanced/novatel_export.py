@@ -9,9 +9,7 @@ arquivos reais (CHC I50 e ComNav, dezembro de 2026):
 * .cnb  "COMPASS COLLECTED DATA FILE"; RANGECMP (140), RAWEPHEM (41, subquadros
   LNAV 1-3 sem paridade) e GLORAWEPHEM (792, strings 1-4 com código de Hamming).
 
-Origem declarada (decisão do Plinio, 13/12/2026): o cabeçalho leva o modelo
-do receptor escolhido, mas a identificação (ReceiverID, REC #, ANT #) é de
-VRS, nunca a de um aparelho físico.
+O cabeçalho inclui os metadados do equipamento escolhido.
 
 O RINEX da VRS não tem C/N0 nem Doppler. O C/N0 vai com um valor nominal
 fixo (NOMINAL_CNO) e o Doppler é a taxa da própria fase (diferença entre
@@ -29,6 +27,7 @@ import struct
 from app.services.rinex_nav_satpos_service import parse_rinex_nav_gps
 from app.services.vrs_unified.glonass_nav import parse_glonass_nav
 from .advanced_tps_export import _nav_header, _parse_session
+from .native_equipment_header import equipment_fields
 
 LIGHT_SPEED = 299792458.0
 GPS_L1_HZ, GPS_L2_HZ = 1575.42e6, 1227.60e6
@@ -538,49 +537,78 @@ def vrs_receiver_id(receiver_key: str) -> str:
     return "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
 
 
-def _header_fields(rinex_header: dict) -> dict:
-    rec = rinex_header.get("REC # / TYPE / VERS", "")
-    ant = rinex_header.get("ANT # / TYPE", "")
-    model = rec[20:40].strip()
-    if not model or model.upper() in ("ORBITBASE VRS", "VRS"):
-        model = "VRS"
-    antenna = ant[20:36].strip() or "VIRTUAL"
+def _header_fields(rinex_header: dict, equipment: dict | None) -> dict:
+    fields = equipment_fields(rinex_header, equipment)
+    antenna = fields["antenna"]
+    parts = antenna.rsplit(None, 1)
+    radomes = {"NONE", "SCIS", "SCIT", "TZGD", "LEIT", "LEIS", "TCWD", "DOME", "UNAV"}
+    antenna_model = parts[0] if len(parts) == 2 and parts[1].upper() in radomes else antenna
     return {
-        "model": model, "version": rec[40:60].strip() or "1.0", "antenna": antenna,
+        **fields,
+        "model": fields["model"] or "VRS",
+        "version": fields["firmware"] or "1.0",
+        "antenna": antenna or "VIRTUAL",
+        "antenna_model": antenna_model or "VIRTUAL",
         "marker": rinex_header.get("MARKER NAME", "").strip() or "BASE",
         "observer": rinex_header.get("OBSERVER / AGENCY", "")[:20].strip(),
         "agency": rinex_header.get("OBSERVER / AGENCY", "")[20:60].strip(),
     }
 
 
-def hcn_text_header(rinex_header: dict, receiver_id: str, first: datetime, interval: float) -> bytes:
-    f = _header_fields(rinex_header)
-    lines = [
+def _text_bytes(lines: list[str]) -> bytes:
+    return "".join(_ascii(line) + "\r\n" for line in lines).encode("ascii")
+
+
+def hcn_text_header(
+    rinex_header: dict, receiver_id: str, first: datetime, interval: float, equipment: dict | None = None,
+) -> bytes:
+    f = _header_fields(rinex_header, equipment)
+    required = [
         "HUACENAV COLLECTED DATA FILE", "ver 1.00", f"ReceiverID:{receiver_id}",
         f"Date:{first:%Y/%m/%d}", f"Model:{f['model']}", "AntHigh:0.0000",
-        f"AntType:{f['antenna']}", "MeasuredTo:1", "X:", "Y:", "Z:",
-        f"MARKER NAME:{f['marker']}", f"MARKER NUMBER:{f['marker']}",
-        f"OBSERVER:{f['observer'] or 'ORBITBASE VRS'}", f"AGENCY:{f['agency'] or 'ORBITBASE'}",
-        f"REC #:{receiver_id}", f"REC TYPE:{f['model']}", f"REC VERS:{f['version']}",
-        f"ANT #:{receiver_id}", f"ANT TYPE:{f['antenna']}", f"INTERVAL:{interval:.6f}",
+        f"AntType:{f['antenna_model']}", "MeasuredTo:1", "X:", "Y:", "Z:",
+        f"MARKER NAME:{f['marker']}",
+        f"REC #:{f['serial']}", f"REC TYPE:{f['model']}", f"REC VERS:{f['version']}",
+        f"ANT #:{f['antenna_serial']}", f"ANT TYPE:{f['antenna']}", f"INTERVAL:{interval:.6f}",
         f"TIME OF FIRST OBS:{first:%Y/%m/%d/%H/%M}/{first.second + first.microsecond / 1e6:.4f}",
-        "LEAP SECONDS:0", "COMMENT:VIRTUAL REFERENCE STATION - OrbitBase",
+        "LEAP SECONDS:0",
     ]
-    text = "".join(_ascii(line) + "\r\n" for line in lines).encode("ascii")
+    optional = [
+        f"MARKER NUMBER:{f['marker']}", f"OBSERVER:{f['observer'] or 'ORBITBASE VRS'}",
+        f"AGENCY:{f['agency'] or 'ORBITBASE'}",
+    ]
+    while optional and len(_text_bytes(required + optional)) > 512:
+        optional.pop()
+    if len(_text_bytes(required)) > 512:
+        required.remove(f"REC TYPE:{f['model']}")  # Model already carries the full value.
+    if len(_text_bytes(required)) > 512:
+        required.remove(f"ANT TYPE:{f['antenna']}")
+        required[6] = f"AntType:{f['antenna']}"
+    if len(_text_bytes(required)) > 512:
+        # Shorten only descriptive fields; the serials and equipment models
+        # take priority within the fixed 512-byte header.
+        required[11] = "MARKER NAME:" + _ascii(f["marker"])[:20]
+    for field in ("X:", "Y:", "Z:", "MARKER NAME:", "TIME OF FIRST OBS:"):
+        if len(_text_bytes(required)) <= 512:
+            break
+        required = [line for line in required if not line.startswith(field)]
+    text = _text_bytes(required[:12] + optional + required[12:])
     if len(text) > 512:
         raise ValueError("Cabeçalho .hcn maior que 512 bytes.")
     return text.ljust(512, b"\x00")
 
 
-def cnb_text_header(rinex_header: dict, receiver_id: str, first: datetime) -> bytes:
-    f = _header_fields(rinex_header)
+def cnb_text_header(
+    rinex_header: dict, receiver_id: str, first: datetime, equipment: dict | None = None,
+) -> bytes:
+    f = _header_fields(rinex_header, equipment)
     lines = [
         "COMPASS COLLECTED DATA FILE", "ver 55.0", f"ReceiverID:{receiver_id}",
-        f"Date:{first:%Y/%m/%d}", f"MarkerName:{f['marker']}", f"AntType:{f['antenna']}",
-        "AntHigh:0.000000",
+        f"Date:{first:%Y/%m/%d}", f"MarkerName:{f['marker']}", f"AntType:{f['antenna_model']}",
+        "AntHigh:0.000000", f"Model:{f['model']}", f"REC #:{f['serial']}",
+        f"REC VERS:{f['version']}", f"ANT #:{f['antenna_serial']}", f"ANT TYPE:{f['antenna']}",
     ]
-    text = "".join(_ascii(line) + "\r\n" for line in lines).encode("ascii")
-    return text + b"\x00" * 22
+    return _text_bytes(lines) + b"\x00" * 22
 
 
 # --------------------------------------------------------------------------
@@ -591,6 +619,7 @@ NATIVE_FORMATS = ("hcn", "cnb")
 
 def write_native_from_rinex(
     rinex_path: Path, output_path: Path, nav_paths: list[str], receiver_key: str, fmt: str,
+    *, equipment: dict | None = None,
 ) -> dict:
     if fmt not in NATIVE_FORMATS:
         raise ValueError(f"Formato nativo desconhecido: {fmt}")
@@ -606,16 +635,17 @@ def write_native_from_rinex(
     if len(epochs_out) < 2:
         raise ValueError("A VRS precisa de pelo menos duas épocas com 4 ou mais GPS com C1, P2, L1, L2 e efeméride.")
 
-    receiver_id = vrs_receiver_id(receiver_key)
+    fields = equipment_fields(rinex_header, equipment)
+    receiver_id = fields["receiver_id"] or fields["serial"] or vrs_receiver_id(receiver_key)
     first = epochs_out[0][0]
     interval = (epochs_out[1][0] - first).total_seconds()
     emitted = {}
     glonass_obs = 0
     with output_path.open("wb") as handle:
         if fmt == "hcn":
-            handle.write(hcn_text_header(rinex_header, receiver_id, first, interval))
+            handle.write(hcn_text_header(rinex_header, receiver_id, first, interval, equipment))
         else:
-            handle.write(cnb_text_header(rinex_header, receiver_id, first))
+            handle.write(cnb_text_header(rinex_header, receiver_id, first, equipment))
         for time, epoch_obs, needs in epochs_out:
             week, millis = gps_week_ms(time)
             for sat, key in needs:

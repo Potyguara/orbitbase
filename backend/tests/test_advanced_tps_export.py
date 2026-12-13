@@ -184,12 +184,28 @@ def test_header_uses_equipment_model_with_vrs_origin(tmp_path):
         "1064-12234          TPSHIPER_SR     NONE                    ANT # / TYPE\n",
     )
     obs.write_text(text)
+    baseline = tmp_path / "baseline.tps"
+    write_advanced_tps_from_rinex(obs, baseline, [str(nav)], "t")
     tps = tmp_path / "out.tps"
-    write_advanced_tps_from_rinex(obs, tps, [str(nav)], "t")
-    params = [body for ident, body in tps_check.iter_messages(tps.read_bytes()) if ident in ("JP", "PM")]
+    equipment = {
+        "model": "Topcon HiPer VR", "receiver_id": "O0IZ4RS5R82", "serial": "SN-12345",
+        "firmware": "5.1 VR", "antenna": "TPSHIPER_VR     NONE", "antenna_serial": "ANT-222",
+    }
+    write_advanced_tps_from_rinex(obs, tps, [str(nav)], "t", equipment=equipment)
+    frames = list(tps_check.iter_messages(tps.read_bytes()))
+    params = [body for ident, body in frames if ident in ("JP", "PM")]
     joined = b"\n".join(params)
-    assert params[0].startswith(b"RLOGF JPS HIPER_SR Receiver Log File")
-    assert b"O0IZ4RS5R82" not in joined and b"1064-12234" not in joined
-    assert b'rcv/id="VRS' in joined and b'rcv/sn="HiPer SR VRS' in joined
-    assert b'rcv/ver/main="4.8 HSR"' in joined and b'rcv/ver/board="B110_5"' in joined
-    assert b"VIRTUAL REFERENCE STATION" in joined
+    assert params[0].startswith(b"RLOGF JPS HIPER_VR Receiver Log File")
+    assert b'rcv/id="O0IZ4RS5R82"' in joined and b'rcv/sn="SN-12345"' in joined
+    assert b'rcv/ver/main="5.1 VR"' in joined and b'rcv/ver/board=' not in joined
+    assert b'/par/ref/ant/id="TPSHIPER_VR     NONE"' in joined
+    assert b'/par/ref/ant/sernum="ANT-222"' in joined
+    events = [body[5:-1] for ident, body in frames if ident == "=="]
+    assert events == [b"_ANT=TPSHIPER_VR     NONE"]
+    assert b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}' in joined
+    assert b"VIRTUAL REFERENCE STATION" not in joined
+
+    def gnss_frames(messages):
+        return [(ident, body) for ident, body in messages if ident not in {"JP", "MF", "PM", "=="}]
+
+    assert gnss_frames(frames) == gnss_frames(tps_check.iter_messages(baseline.read_bytes()))

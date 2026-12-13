@@ -10,6 +10,7 @@ import struct
 from app.services.rinex_nav_satpos_service import parse_rinex_nav_gps
 from app.services.vrs_unified.glonass_nav import parse_glonass_nav
 from .advanced_rinex_observation_reader_service import extract_rinex_observations_for_window
+from .native_equipment_header import equipment_fields
 
 LIGHT_SPEED = 299792458.0
 GPS_L1_HZ = 1575.42e6
@@ -138,39 +139,46 @@ def _ascii(text: str) -> bytes:
     return "".join(c for c in text if 32 <= ord(c) < 127 and c not in '"{}').strip().encode("ascii")
 
 
-def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
-    """Cabeçalho de log Topcon com o modelo do equipamento e origem VRS declarada.
+def _receiver_header(rinex_header: dict, receiver_key: str, equipment: dict | None = None) -> list[bytes]:
+    fields = equipment_fields(rinex_header, equipment)
+    words = fields["model"].upper().replace("-", "_").split()
+    while words and words[0] in {"TOPCON", "TPS", "JPS", "JAVAD"}:
+        words.pop(0)
+    model = "".join(c for c in "_".join(words) if c.isascii() and (c.isalnum() or c == "_"))
+    model = model or DEFAULT_MODEL
+    board, sn_prefix = TOPCON_MODELS.get(model, ("", ""))
+    virtual_id = ("VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()).encode("ascii")
+    physical_id = _ascii(fields["receiver_id"])
+    identifier = physical_id if len(physical_id) == 11 and physical_id.isalnum() else virtual_id
+    firmware = fields["firmware"]
+    if not firmware or firmware.upper().startswith("ORBITBASE") or (not fields["model"] and firmware == "1.0"):
+        firmware = DEFAULT_FIRMWARE
+    serial = _ascii(fields["serial"])
+    if serial and sn_prefix and not serial.lower().startswith(sn_prefix.lower().encode("ascii")):
+        serial = sn_prefix.encode("ascii") + serial
+    if not serial:
+        serial = sn_prefix.encode("ascii") + virtual_id
 
-    Modelo (REC TYPE) e firmware (REC VERS) vêm do RINEX da VRS, que é
-    preenchido com o equipamento escolhido. A identificação (rcv/id, rcv/sn)
-    é sempre de VRS, nunca a de um receptor físico, e a nota leva a marca de
-    estação virtual (decisão do Plinio, 13/12/2026; mesma regra do .hcn/.cnb).
-    """
-    rec = rinex_header.get("REC # / TYPE / VERS", "")
-    rtype, version = rec[20:40].strip(), rec[40:60].strip()
-
-    words = rtype.upper().replace("-", "_").split()
-    if words and words[0] in ("TOPCON", "TPS", "JPS", "JAVAD"):
-        words = words[1:]
-    model = "_".join(words)
-    if model not in TOPCON_MODELS:
-        model = DEFAULT_MODEL
-    board, sn_prefix = TOPCON_MODELS[model]
-
-    number = "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
-    firmware = version if version and not version.upper().startswith(("ORBITBASE", "1.0", "0.1")) else DEFAULT_FIRMWARE
-
-    identifier = _ascii(number)[:11]
-    return [
-        b"JP055RLOGF" + f" JPS {model} Receiver Log File".encode("ascii").ljust(80),
+    header = [
+        b"JP055RLOGF" + f" JPS {model[:44]} Receiver Log File".encode("ascii").ljust(80),
         b"MF009JP010008F",
         _parameter(b'rcv/ver/main="' + _ascii(firmware) + b'",'),
         _parameter(b'rcv/id="' + identifier + b'",'),
-        _parameter(b'rcv/ver/board="' + board.encode("ascii") + b'",'),
-        _parameter(b'rcv/sn="' + sn_prefix.encode("ascii") + identifier + b'",'),
-        _parameter(b"/cur/stream={0,/cur/file/a}"),
-        _parameter(b'/par={note={{"VIRTUAL REFERENCE STATION - OrbitBase","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
     ]
+    if board:
+        header.append(_parameter(b'rcv/ver/board="' + board.encode("ascii") + b'",'))
+    header.extend([
+        _parameter(b'rcv/sn="' + serial + b'",'),
+        _parameter(b"/cur/stream={0,/cur/file/a}"),
+        _parameter(b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
+    ])
+    antenna = _ascii(fields["antenna"])
+    if antenna:
+        header.append(_parameter(b'/par/ref/ant/id="' + antenna + b'"'))
+    antenna_serial = _ascii(fields["antenna_serial"])
+    if antenna_serial:
+        header.append(_parameter(b'/par/ref/ant/sernum="' + antenna_serial + b'"'))
+    return header
 
 
 def _nav_header(path: str) -> tuple[float, str, str]:
@@ -232,6 +240,7 @@ def _load_glonass(nav_paths: list[str]) -> tuple[dict, dict]:
 
 def write_advanced_tps_from_rinex(
     rinex_path: Path, output_path: Path, nav_paths: list[str], receiver_key: str,
+    *, equipment: dict | None = None,
 ) -> dict:
     xyz, rinex_header, epochs = _parse_session(rinex_path)
     nav = _load_navigation(nav_paths)
@@ -239,7 +248,8 @@ def write_advanced_tps_from_rinex(
     if not nav:
         raise ValueError("A exportação TPS precisa de um NAV GPS de radiodifusão utilizável, mesmo se a VRS usou SP3 ou CLK.")
 
-    header = _receiver_header(rinex_header, receiver_key)
+    header = _receiver_header(rinex_header, receiver_key, equipment)
+    antenna = _ascii(equipment_fields(rinex_header, equipment)["antenna"])[:20]
     tracking = Counter()
     previous_prns = set()
     previous_time = None
@@ -331,6 +341,9 @@ def write_advanced_tps_from_rinex(
             frames = [_binary_message(b"~~", struct.pack("<I", millis))]
             if time.date() != previous_date:
                 frames.append(_binary_message(b"RD", struct.pack("<HBBB", time.year, time.month, time.day, 0)))
+            if stats["epochs"] == 0 and antenna:
+                # Topcon's documented antenna-type event at the start of the occupation.
+                frames.append(_binary_message(b"==", struct.pack("<IB", millis, 0) + b"_ANT=" + antenna))
             frames.extend((
                 _binary_message(b"SI", bytes(usis)),
             ))

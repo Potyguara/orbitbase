@@ -183,10 +183,13 @@
                 </datalist>
               </label>
               <label class="ob-field">ID interno da placa (rcv/id)
-                <input id="unified-receiver-number" type="text" maxlength="20" placeholder="ex.: O0IZ4RS5R82, 3487343" title="Vai em REC # do RINEX. Os arquivos brutos (.tps, .hcn, .cnb) levam o modelo e a antena do equipamento, mas identificação de VRS." />
+                <input id="unified-receiver-number" type="text" maxlength="20" placeholder="ex.: O0IZ4RS5R82, 3487343" title="Identificação interna do receptor, separada do número de série." />
+              </label>
+              <label class="ob-field">Nº de série do receptor
+                <input id="unified-receiver-serial" type="text" maxlength="40" placeholder="ex.: 1064-12234" />
               </label>
               <label class="ob-field">Firmware do receptor
-                <input id="unified-receiver-version" type="text" maxlength="20" placeholder="Opcional" />
+                <input id="unified-receiver-version" type="text" maxlength="40" placeholder="Opcional" />
               </label>
               <label class="ob-field">Antena
                 <select id="unified-antenna">
@@ -208,10 +211,10 @@
                   <option>EMLREACH_RS2</option>
                   <option value="__other">Outra…</option>
                 </select>
-                <input id="unified-antenna-other" type="text" maxlength="20" placeholder="Código IGS da antena (ex.: TPSHIPER_SR NONE)" class="hidden" />
+                <input id="unified-antenna-other" type="text" maxlength="40" placeholder="Código IGS da antena (ex.: TPSHIPER_SR NONE)" class="hidden" />
               </label>
               <label class="ob-field">Nº de série da antena
-                <input id="unified-antenna-number" type="text" maxlength="20" placeholder="Opcional" />
+                <input id="unified-antenna-number" type="text" maxlength="40" placeholder="Opcional" />
               </label>
             </div>
             <div class="ob-equip-actions">
@@ -481,6 +484,6 @@
   </div>
 
   <script src="./script.js?v=506"></script>
-  <script src="./script_unified.js?v=9"></script>
+  <script src="./script_unified.js?v=10"></script>
 </body>
 </html>
