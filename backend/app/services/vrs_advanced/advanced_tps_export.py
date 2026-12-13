@@ -139,16 +139,15 @@ def _ascii(text: str) -> bytes:
 
 
 def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
-    """Cabeçalho padrão de um log Topcon com o mesmo equipamento do RINEX da VRS.
+    """Cabeçalho de log Topcon com o modelo do equipamento e origem VRS declarada.
 
-    REC # (ID interno da placa, rcv/id), REC TYPE (modelo), REC VERS (firmware)
-    e ANT # (serial do rótulo) vêm do cabeçalho RINEX gerado para o job, que é
-    preenchido com o equipamento escolhido pelo usuário.
+    Modelo (REC TYPE) e firmware (REC VERS) vêm do RINEX da VRS, que é
+    preenchido com o equipamento escolhido. A identificação (rcv/id, rcv/sn)
+    é sempre de VRS, nunca a de um receptor físico, e a nota leva a marca de
+    estação virtual (decisão do Plinio, 13/12/2026; mesma regra do .hcn/.cnb).
     """
     rec = rinex_header.get("REC # / TYPE / VERS", "")
-    ant = rinex_header.get("ANT # / TYPE", "")
-    number, rtype, version = rec[0:20].strip(), rec[20:40].strip(), rec[40:60].strip()
-    label_serial = ant[0:20].strip()
+    rtype, version = rec[20:40].strip(), rec[40:60].strip()
 
     words = rtype.upper().replace("-", "_").split()
     if words and words[0] in ("TOPCON", "TPS", "JPS", "JAVAD"):
@@ -158,11 +157,8 @@ def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
         model = DEFAULT_MODEL
     board, sn_prefix = TOPCON_MODELS[model]
 
-    placeholders = {"", "VRS", "ORBITBASE VRS", "VIRTUAL"}
-    if number.upper() in placeholders:
-        number = "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
+    number = "VRS" + sha256(receiver_key.encode()).hexdigest()[:8].upper()
     firmware = version if version and not version.upper().startswith(("ORBITBASE", "1.0", "0.1")) else DEFAULT_FIRMWARE
-    serial = label_serial if label_serial.upper() not in placeholders else number
 
     identifier = _ascii(number)[:11]
     return [
@@ -171,10 +167,9 @@ def _receiver_header(rinex_header: dict, receiver_key: str) -> list[bytes]:
         _parameter(b'rcv/ver/main="' + _ascii(firmware) + b'",'),
         _parameter(b'rcv/id="' + identifier + b'",'),
         _parameter(b'rcv/ver/board="' + board.encode("ascii") + b'",'),
-        _parameter(b'rcv/sn="' + sn_prefix.encode("ascii") + _ascii(serial) + b'",'),
+        _parameter(b'rcv/sn="' + sn_prefix.encode("ascii") + identifier + b'",'),
         _parameter(b"/cur/stream={0,/cur/file/a}"),
-        # Nota vazia, como nos logs de campo (decisão do Plinio, 08/12/2026).
-        _parameter(b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
+        _parameter(b'/par={note={{"VIRTUAL REFERENCE STATION - OrbitBase","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
     ]
 
 

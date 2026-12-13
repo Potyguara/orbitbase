@@ -87,7 +87,8 @@
       statusClass = "ob-badge ob-badge-ok";
     }
     const dis = ready ? "" : "disabled";
-    const tpsDis = ready && st?.tps_ready ? "" : "disabled";
+    const nativeReady = ready && st?.native_ready;
+    const nativeLabel = nativeReady ? st.native_label : "ARQUIVO BRUTO";
     return `
       <article class="ob-job" data-job-id="${job.id}">
         <div class="ob-job-main">
@@ -108,7 +109,7 @@
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'rinex', this)">RINEX</button>
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'rbmc', this)">RBMC</button>
             <button class="ob-btn ob-btn-dl" type="button" ${dis} onclick="obDownload(${job.id}, 'ephemeris', this)">EFEMÉRIDES</button>
-            <button class="ob-btn ob-btn-dl" type="button" ${tpsDis} title="Base no formato bruto Topcon (.tps)" onclick="obDownload(${job.id}, 'tps', this)">TOPCON .TPS</button>
+            <button class="ob-btn ob-btn-dl" type="button" ${nativeReady ? "" : "disabled"} title="Base no formato bruto do receptor escolhido (Topcon .tps, CHC .hcn ou ComNav .cnb)" onclick="obDownload(${job.id}, 'native', this, '${nativeLabel}')">${nativeLabel}</button>
           </div>
         </div>
       </article>`;
@@ -145,11 +146,12 @@
     if (text) box._timer = setTimeout(() => box.classList.remove("ob-download-notice-show"), isError ? 9000 : 4000);
   }
 
-  const LABELS = { rinex: "RINEX", rbmc: "RBMC", ephemeris: "EFEMÉRIDES", tps: "TOPCON .TPS" };
+  const LABELS = { rinex: "RINEX", rbmc: "RBMC", ephemeris: "EFEMÉRIDES", tps: "TOPCON .TPS", native: "ARQUIVO BRUTO" };
+  const NATIVE_LABELS = { tps: "TOPCON .TPS", hcn: "CHC .HCN", cnb: "COMNAV .CNB" };
 
-  window.obDownload = async function (jobId, kind, button) {
+  window.obDownload = async function (jobId, kind, button, customLabel) {
     const btn = button || (window.event && window.event.currentTarget) || null;
-    const label = LABELS[kind] || kind;
+    const label = customLabel || LABELS[kind] || kind;
     if (btn) { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = "Baixando…"; }
     downloadNotice(`Preparando ${label}… arquivos de 1 s podem ter dezenas de MB.`);
     try {
@@ -203,14 +205,15 @@
     }
   };
 
-  function downloadsHtml(jobId) {
+  function downloadsHtml(jobId, nativeFormat) {
+    const nativeLabel = NATIVE_LABELS[nativeFormat] || "";
     return `
       <p>Base gerada. Baixe os arquivos:</p>
       <div class="ob-dl-group">
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'rinex', this)">RINEX</button>
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'rbmc', this)">RBMC</button>
         <button class="ob-btn ob-btn-dl" type="button" onclick="obDownload(${jobId}, 'ephemeris', this)">EFEMÉRIDES</button>
-        <button class="ob-btn ob-btn-dl" type="button" title="Base no formato bruto Topcon (.tps)" onclick="obDownload(${jobId}, 'tps', this)">TOPCON .TPS</button>
+        ${nativeLabel ? `<button class="ob-btn ob-btn-dl" type="button" title="Base no formato bruto do receptor escolhido" onclick="obDownload(${jobId}, 'native', this, '${nativeLabel}')">${nativeLabel}</button>` : ""}
       </div>`;
   }
 
@@ -580,7 +583,8 @@
             (r.master_distance_km ? ` (${Number(r.master_distance_km).toFixed(1)} km)` : "") +
             (r.receiver ? ` · REC # ${r.receiver.number} (${r.receiver.type})` : ""),
         });
-        if (downloads) { downloads.innerHTML = downloadsHtml(jobId); downloads.classList.remove("hidden"); }
+        if (downloads) { const nx = r.native_export || {};
+          downloads.innerHTML = downloadsHtml(jobId, nx.status === "ready" ? nx.format : null); downloads.classList.remove("hidden"); }
       }
     } catch (error) {
       clearInterval(unifiedPoll);
