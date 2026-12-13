@@ -678,7 +678,11 @@ def receiver_header(
     rversion = _rinex_text(receiver_version, upper=False)
     atype = antenna_type_field(antenna_type)
     anumber = _rinex_text(antenna_number, upper=False)
+    maker = _rinex_text(receiver_manufacturer, 40, upper=False)
+    if not maker and receiver_type:
+        maker = MANUFACTURER_PREFIXES.get(_rinex_text(receiver_type, 40).split(" ")[0], "")
     return {
+        "manufacturer": maker,
         "number": rnumber or "VRS",
         "type": rtype or "ORBITBASE VRS",
         "version": rversion or ("ORBITBASE 1.0" if rtype else "1.0"),
@@ -689,25 +693,63 @@ def receiver_header(
 
 def tps_path_for(rinex_path: Path) -> Path:
     """BASE2320.26o -> BASE2320.tps (mesmo nome do RINEX, extensão do Topcon)."""
-    return rinex_path.with_name(rinex_path.name.split(".")[0] + ".tps")
+    return native_path_for(rinex_path, "tps")
+
+
+NATIVE_FORMATS = ("tps", "hcn", "cnb")
+# Arquivo bruto de cada fabricante: Topcon .tps, CHC .hcn, ComNav .cnb.
+NATIVE_BY_MANUFACTURER = {"topcon": "tps", "chc": "hcn", "comnav": "cnb"}
+NATIVE_LABELS = {"tps": "TOPCON .TPS", "hcn": "CHC .HCN", "cnb": "COMNAV .CNB"}
+
+
+def native_path_for(rinex_path: Path, fmt: str) -> Path:
+    return rinex_path.with_name(rinex_path.name.split(".")[0] + "." + fmt)
+
+
+def native_format_for(receiver: dict | None) -> str | None:
+    """Formato bruto do equipamento escolhido; sem equipamento, o .tps de sempre.
+
+    Fabricante sem formato suportado (Trimble, Leica...) fica só com o RINEX.
+    """
+    maker = ((receiver or {}).get("manufacturer") or "").strip().lower()
+    if not maker:
+        return "tps"
+    return NATIVE_BY_MANUFACTURER.get(maker)
+
+
+def export_unified_native(rinex_path: Path, nav_paths: list, receiver_key: str, fmt: str | None) -> dict:
+    """Gera o arquivo bruto do receptor escolhido. Falha não derruba a base.
+
+    Apaga os brutos de outros formatos da mesma sessão para o download não
+    oferecer um arquivo que não corresponde ao equipamento atual.
+    """
+    for other in NATIVE_FORMATS:
+        if other != fmt:
+            native_path_for(rinex_path, other).unlink(missing_ok=True)
+    if fmt is None:
+        return {"status": "unsupported", "format": None,
+                "detail": "Sem formato bruto para este fabricante; use o RINEX."}
+    target = native_path_for(rinex_path, fmt)
+    tmp = target.with_name(target.name + ".tmp")
+    navs = [str(p) for p in nav_paths if p]
+    try:
+        if fmt == "tps":
+            from app.services.vrs_advanced.advanced_tps_export import write_advanced_tps_from_rinex
+            report = write_advanced_tps_from_rinex(rinex_path, tmp, navs, receiver_key)
+        else:
+            from app.services.vrs_advanced.novatel_export import write_native_from_rinex
+            report = write_native_from_rinex(rinex_path, tmp, navs, receiver_key, fmt)
+        tmp.replace(target)
+        return {"status": "ready", "format": fmt, "path": str(target), **report}
+    except (ValueError, OSError, KeyError) as exc:
+        tmp.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        return {"status": "unavailable", "format": fmt, "detail": str(exc)}
 
 
 def export_unified_tps(rinex_path: Path, nav_paths: list, receiver_key: str) -> dict:
     """Gera o .tps (Topcon GREIS) da mesma sessão do RINEX. Falha não derruba a base."""
-    from app.services.vrs_advanced.advanced_tps_export import write_advanced_tps_from_rinex
-
-    target = tps_path_for(rinex_path)
-    tmp = target.with_name(target.name + ".tmp")
-    try:
-        report = write_advanced_tps_from_rinex(
-            rinex_path, tmp, [str(p) for p in nav_paths if p], receiver_key
-        )
-        tmp.replace(target)
-        return {"status": "ready", "path": str(target), **report}
-    except (ValueError, OSError, KeyError) as exc:
-        tmp.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
-        return {"status": "unavailable", "detail": str(exc)}
+    return export_unified_native(rinex_path, nav_paths, receiver_key, "tps")
 
 
 def _finish_unified(
@@ -743,13 +785,15 @@ def _finish_unified(
     nav_outputs = _copy_navigation_files(
         results_dir, rinex_name, extra.get("nav_paths") or [extra.get("nav_path")]
     )
-    _write_progress(results_dir, 95, "tps", "Gravando base Topcon (.tps)")
-    tps_export = export_unified_tps(
-        Path(output_path), nav_outputs or extra.get("nav_paths") or [], f"unified:{job.id}"
+    native_format = native_format_for(receiver)
+    _write_progress(results_dir, 95, "native",
+                    f"Gravando arquivo bruto ({NATIVE_LABELS.get(native_format, 'sem formato')})")
+    native_export = export_unified_native(
+        Path(output_path), nav_outputs or extra.get("nav_paths") or [], f"unified:{job.id}", native_format
     )
     summary = {
         "engine": "unified_v1",
-        "tps_export": tps_export,
+        "native_export": native_export,
         "receiver": receiver,
         "navigation_files": nav_outputs,
         "step_seconds": step_seconds,

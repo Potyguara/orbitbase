@@ -16,6 +16,9 @@ from app.services.vrs_profile_service import resolve_effective_profile_for_job
 from app.services.vrs_unified.unified_service import (
     SUPPORTED_STEPS,
     process_unified_vrs,
+    NATIVE_FORMATS,
+    NATIVE_LABELS,
+    native_path_for,
     tps_path_for,
     unified_root,
 )
@@ -114,9 +117,9 @@ def build_unified_export_zip(results: Path) -> tuple[bytes, str] | None:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(rinex, arcname=rinex.name)
-        tps = current_tps(rinex)
-        if tps is not None:
-            zf.write(tps, arcname=tps.name)
+        native = current_native(rinex)
+        if native is not None:
+            zf.write(native, arcname=native.name)
         for nav in summary.get("navigation_files") or []:
             nav_path = Path(nav)
             if not nav_path.is_file():
@@ -188,6 +191,8 @@ def unified_status(
             pass
         rinex = _local_file(results, summary.get("rinex_path")) if summary else None
         ready = bool(rinex)
+        native = current_native(rinex)
+        native_format = native.suffix[1:] if native else None
         out[str(job_id)] = {
             "ready": ready,
             "status": (progress or {}).get("status"),
@@ -200,6 +205,9 @@ def unified_status(
             "window_local": (summary or {}).get("window_local"),
             "rinex_name": Path((summary or {}).get("rinex_path") or "").name or None,
             "tps_ready": bool(current_tps(rinex)),
+            "native_ready": bool(native),
+            "native_format": native_format,
+            "native_label": NATIVE_LABELS.get(native_format),
         }
     return {"jobs": out}
 
@@ -261,14 +269,51 @@ def zipped_rinex(rinex: Path) -> Path:
     return packed
 
 
-def current_tps(rinex: Path | None) -> Path | None:
-    """O .tps só vale se foi gerado depois do RINEX atual (mesma sessão)."""
+def current_native(rinex: Path | None, formats=NATIVE_FORMATS) -> Path | None:
+    """Arquivo bruto (.tps/.hcn/.cnb) só vale se foi gerado depois do RINEX atual."""
     if rinex is None:
         return None
-    tps = tps_path_for(rinex)
-    if tps.is_file() and tps.stat().st_mtime >= rinex.stat().st_mtime:
-        return tps
+    for fmt in formats:
+        path = native_path_for(rinex, fmt)
+        if path.is_file() and path.stat().st_mtime >= rinex.stat().st_mtime:
+            return path
     return None
+
+
+def current_tps(rinex: Path | None) -> Path | None:
+    """O .tps só vale se foi gerado depois do RINEX atual (mesma sessão)."""
+    return current_native(rinex, ("tps",))
+
+
+def _native_response(job_id: int, db: Session, current_user: User, formats) -> StreamingResponse:
+    _get_job(db, job_id, current_user)
+    results = unified_root(STORAGE_ROOT, job_id) / "results"
+    summary = _read_summary(job_id) or {}
+    native = current_native(_local_file(results, summary.get("rinex_path")), formats)
+    if native is None:
+        export = summary.get("native_export") or summary.get("tps_export") or {}
+        raise HTTPException(
+            status_code=404,
+            detail=export.get("detail") or "Reprocesse o job para gerar o arquivo bruto do receptor.",
+        )
+    return StreamingResponse(
+        open(native, "rb"),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{native.name}"',
+            "Content-Length": str(native.stat().st_size),
+        },
+    )
+
+
+@router.get("/{job_id}/download/native")
+def download_native(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Arquivo bruto no formato do receptor escolhido (Topcon .tps, CHC .hcn, ComNav .cnb)."""
+    return _native_response(job_id, db, current_user, NATIVE_FORMATS)
 
 
 @router.get("/{job_id}/download/tps")
@@ -277,24 +322,7 @@ def download_tps(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _get_job(db, job_id, current_user)
-    results = unified_root(STORAGE_ROOT, job_id) / "results"
-    summary = _read_summary(job_id)
-    tps = current_tps(_local_file(results, (summary or {}).get("rinex_path")))
-    if tps is None:
-        detail = ((summary or {}).get("tps_export") or {}).get("detail")
-        raise HTTPException(
-            status_code=404,
-            detail=detail or "Reprocesse o job para gerar a base Topcon (.tps).",
-        )
-    return StreamingResponse(
-        open(tps, "rb"),
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": f'attachment; filename="{tps.name}"',
-            "Content-Length": str(tps.stat().st_size),
-        },
-    )
+    return _native_response(job_id, db, current_user, ("tps",))
 
 
 def collect_ephemeris_files(results: Path, summary: dict) -> list[tuple[Path, str]]:
