@@ -9,7 +9,7 @@ arquivos reais (CHC I50 e ComNav, dezembro de 2026):
 * .cnb  "COMPASS COLLECTED DATA FILE"; RANGECMP (140), RAWEPHEM (41, subquadros
   LNAV 1-3 sem paridade) e GLORAWEPHEM (792, strings 1-4 com código de Hamming).
 
-O cabeçalho identifica a origem virtual e inclui os metadados do equipamento escolhido.
+O cabeçalho inclui os metadados do equipamento escolhido.
 
 O RINEX da VRS não tem C/N0 nem Doppler. O C/N0 vai com um valor nominal
 fixo (NOMINAL_CNO) e o Doppler é a taxa da própria fase (diferença entre
@@ -571,7 +571,7 @@ def hcn_text_header(
         f"REC #:{f['serial']}", f"REC TYPE:{f['model']}", f"REC VERS:{f['version']}",
         f"ANT #:{f['antenna_serial']}", f"ANT TYPE:{f['antenna']}", f"INTERVAL:{interval:.6f}",
         f"TIME OF FIRST OBS:{first:%Y/%m/%d/%H/%M}/{first.second + first.microsecond / 1e6:.4f}",
-        "LEAP SECONDS:0", "COMMENT:VIRTUAL REFERENCE STATION - OrbitBase",
+        "LEAP SECONDS:0",
     ]
     optional = [
         f"MARKER NUMBER:{f['marker']}", f"OBSERVER:{f['observer'] or 'ORBITBASE VRS'}",
@@ -607,7 +607,6 @@ def cnb_text_header(
         f"Date:{first:%Y/%m/%d}", f"MarkerName:{f['marker']}", f"AntType:{f['antenna_model']}",
         "AntHigh:0.000000", f"Model:{f['model']}", f"REC #:{f['serial']}",
         f"REC VERS:{f['version']}", f"ANT #:{f['antenna_serial']}", f"ANT TYPE:{f['antenna']}",
-        "COMMENT:VIRTUAL REFERENCE STATION - OrbitBase",
     ]
     return _text_bytes(lines) + b"\x00" * 22
 

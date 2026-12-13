@@ -59,7 +59,7 @@ def test_header_declares_vrs_origin_with_model(tmp_path, fmt):
     assert header["ANT TYPE"] == eq["antenna"]
     assert header["Model"] == eq["model"]
     assert header["REC VERS"] == eq["firmware"]
-    assert "VIRTUAL REFERENCE STATION" in header["COMMENT"]
+    assert "COMMENT" not in header
     if fmt == "hcn":
         assert header["_size"] == 512 and header["REC TYPE"] == eq["model"]
     else:

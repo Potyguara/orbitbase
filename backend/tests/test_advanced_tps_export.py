@@ -202,7 +202,8 @@ def test_header_uses_equipment_model_with_vrs_origin(tmp_path):
     assert b'/par/ref/ant/sernum="ANT-222"' in joined
     events = [body[5:-1] for ident, body in frames if ident == "=="]
     assert events == [b"_ANT=TPSHIPER_VR     NONE"]
-    assert b"VIRTUAL REFERENCE STATION" in joined
+    assert b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}' in joined
+    assert b"VIRTUAL REFERENCE STATION" not in joined
 
     def gnss_frames(messages):
         return [(ident, body) for ident, body in messages if ident not in {"JP", "MF", "PM", "=="}]

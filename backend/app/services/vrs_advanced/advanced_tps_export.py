@@ -170,7 +170,7 @@ def _receiver_header(rinex_header: dict, receiver_key: str, equipment: dict | No
     header.extend([
         _parameter(b'rcv/sn="' + serial + b'",'),
         _parameter(b"/cur/stream={0,/cur/file/a}"),
-        _parameter(b'/par={note={{"VIRTUAL REFERENCE STATION - OrbitBase","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
+        _parameter(b'/par={note={{"","","","","","","",""},{y,y,y,y,y,y,y,y}}}'),
     ])
     antenna = _ascii(fields["antenna"])
     if antenna:
