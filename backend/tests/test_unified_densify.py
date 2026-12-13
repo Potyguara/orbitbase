@@ -300,7 +300,8 @@ def test_receiver_header_choice_goes_to_rinex(tmp_path):
     assert rec_line.startswith("1234-5678".ljust(20) + "Topcon Hiper SR".ljust(20) + "ORBITBASE 1.0".ljust(20))
     assert ant_line.startswith("ANT99".ljust(20) + "TPSHIPER_SR     NONE")
     assert rec_line[60:].rstrip() == "REC # / TYPE / VERS" and ant_line[60:].rstrip() == "ANT # / TYPE"
-    assert any("VIRTUAL REFERENCE STATION" in l for l in text)
+    assert text[0][:9].strip() == "2.11"
+    assert all(line[60:].strip() != "COMMENT" for line in text)
 
 
 def test_serial_alone_is_written_and_antenna_radome_kept():

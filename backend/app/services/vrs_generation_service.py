@@ -2221,7 +2221,6 @@ def write_master_based_ibge_ppp_rinex_v2(
     lines.append(_pad80(_fmt_time_of_obs(first_dt), "TIME OF FIRST OBS"))
     lines.append(_pad80(_fmt_time_of_obs(last_dt), "TIME OF LAST OBS"))
     lines.append(_pad80(f"{interval:10.3f}", "INTERVAL"))
-    lines.append(_pad80("VIRTUAL REFERENCE STATION - OrbitBase", "COMMENT"))
 
     for prn in sorted(prn_presence.keys(), key=lambda x: int(x)):
         counts = [
