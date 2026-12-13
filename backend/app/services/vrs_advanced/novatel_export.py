@@ -577,7 +577,7 @@ def cnb_text_header(rinex_header: dict, receiver_id: str, first: datetime) -> by
     lines = [
         "COMPASS COLLECTED DATA FILE", "ver 55.0", f"ReceiverID:{receiver_id}",
         f"Date:{first:%Y/%m/%d}", f"MarkerName:{f['marker']}", f"AntType:{f['antenna']}",
-        "AntHigh:0.000000",
+        "AntHigh:0.000000", "Comment:VIRTUAL REFERENCE STATION - OrbitBase",
     ]
     text = "".join(_ascii(line) + "\r\n" for line in lines).encode("ascii")
     return text + b"\x00" * 22

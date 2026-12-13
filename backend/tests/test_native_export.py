@@ -54,6 +54,7 @@ def test_header_declares_vrs_origin_with_model(tmp_path, fmt):
         assert "VIRTUAL REFERENCE STATION" in header["COMMENT"]
     else:
         assert header["_first"] == "COMPASS COLLECTED DATA FILE"
+        assert "VIRTUAL REFERENCE STATION" in header["Comment"]
 
 
 def test_hcn_ephemerides_match_navigation(tmp_path):
