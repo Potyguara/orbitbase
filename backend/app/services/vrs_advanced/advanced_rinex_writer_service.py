@@ -577,16 +577,6 @@ def write_advanced_rinex_from_seed(
     lines.append(_header_line("    18", "LEAP SECONDS"))
     lines.append(
         _header_line(
-            (
-                "VIRTUAL REFERENCE STATION - OrbitBase"
-                if require_phase_observables
-                else "VIRTUAL REFERENCE STATION - OrbitBase"
-            ),
-            "COMMENT",
-        )
-    )
-    lines.append(
-        _header_line(
             f"{first_dt.year:6d}{first_dt.month:6d}{first_dt.day:6d}{first_dt.hour:6d}{first_dt.minute:6d}{(first_dt.second + first_dt.microsecond / 1_000_000.0):13.7f}     GPS",
             "TIME OF FIRST OBS",
         )
