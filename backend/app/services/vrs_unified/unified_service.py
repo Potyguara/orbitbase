@@ -456,6 +456,7 @@ def process_unified_vrs(
     antenna_number: str | None = None,
     receiver_version: str | None = None,
     receiver_manufacturer: str | None = None,
+    receiver_serial: str | None = None,
 ) -> dict:
     """Gera a base VRS na janela exata pedida.
 
@@ -493,7 +494,7 @@ def process_unified_vrs(
             start_utc, end_utc, step_seconds, {"network_mode": "master", **info},
             receiver=receiver_header(
                 receiver_type, receiver_number, antenna_type, antenna_number, receiver_version,
-                receiver_manufacturer,
+                receiver_manufacturer, receiver_serial,
             ),
         )
 
@@ -549,9 +550,9 @@ def process_unified_vrs(
         job, results_dir, epochs, skipped, target_xyz, start_local, end_local,
         start_utc, end_utc, step_seconds,
         receiver=receiver_header(
-                receiver_type, receiver_number, antenna_type, antenna_number, receiver_version,
-                receiver_manufacturer,
-            ),
+            receiver_type, receiver_number, antenna_type, antenna_number, receiver_version,
+            receiver_manufacturer, receiver_serial,
+        ),
         extra={
             "network_mode": "basic",
             "requested_epochs": len(grid),
@@ -625,7 +626,7 @@ MANUFACTURER_PREFIXES = {
 }
 
 
-def receiver_type_field(manufacturer: str | None, model: str | None) -> str:
+def receiver_type_field(manufacturer: str | None, model: str | None, size: int = 20) -> str:
     """TYPE de REC # / TYPE / VERS: fabricante + modelo, como o Topcon Tools grava.
 
     ("Topcon", "TPS HIPER_SR") -> "Topcon HIPER_SR"; sem fabricante, o modelo como veio.
@@ -638,7 +639,7 @@ def receiver_type_field(manufacturer: str | None, model: str | None) -> str:
         if first and (first in MANUFACTURER_PREFIXES or first == maker.upper()):
             parts = parts[1:]
         text = " ".join([maker] + [p for p in parts if p])
-    return text[:20]
+    return text[:size]
 
 
 def antenna_type_field(antenna_type: str | None) -> str:
@@ -664,6 +665,7 @@ def receiver_header(
     antenna_number: str | None = None,
     receiver_version: str | None = None,
     receiver_manufacturer: str | None = None,
+    receiver_serial: str | None = None,
 ) -> dict:
     """Campos REC # / TYPE / VERS e ANT # / TYPE (RINEX: 20 colunas ASCII cada).
 
@@ -683,6 +685,14 @@ def receiver_header(
         maker = MANUFACTURER_PREFIXES.get(_rinex_text(receiver_type, 40).split(" ")[0], "")
     return {
         "manufacturer": maker,
+        "native_equipment": {
+            "model": receiver_type_field(receiver_manufacturer, receiver_type, size=80),
+            "receiver_id": receiver_number,
+            "serial": receiver_serial,
+            "firmware": receiver_version,
+            "antenna": antenna_type,
+            "antenna_serial": antenna_number,
+        },
         "number": rnumber or "VRS",
         "type": rtype or "ORBITBASE VRS",
         "version": rversion or ("ORBITBASE 1.0" if rtype else "1.0"),
@@ -717,7 +727,10 @@ def native_format_for(receiver: dict | None) -> str | None:
     return NATIVE_BY_MANUFACTURER.get(maker)
 
 
-def export_unified_native(rinex_path: Path, nav_paths: list, receiver_key: str, fmt: str | None) -> dict:
+def export_unified_native(
+    rinex_path: Path, nav_paths: list, receiver_key: str, fmt: str | None,
+    equipment: dict | None = None,
+) -> dict:
     """Gera o arquivo bruto do receptor escolhido. Falha não derruba a base.
 
     Apaga os brutos de outros formatos da mesma sessão para o download não
@@ -735,10 +748,10 @@ def export_unified_native(rinex_path: Path, nav_paths: list, receiver_key: str, 
     try:
         if fmt == "tps":
             from app.services.vrs_advanced.advanced_tps_export import write_advanced_tps_from_rinex
-            report = write_advanced_tps_from_rinex(rinex_path, tmp, navs, receiver_key)
+            report = write_advanced_tps_from_rinex(rinex_path, tmp, navs, receiver_key, equipment=equipment)
         else:
             from app.services.vrs_advanced.novatel_export import write_native_from_rinex
-            report = write_native_from_rinex(rinex_path, tmp, navs, receiver_key, fmt)
+            report = write_native_from_rinex(rinex_path, tmp, navs, receiver_key, fmt, equipment=equipment)
         tmp.replace(target)
         return {"status": "ready", "format": fmt, "path": str(target), **report}
     except (ValueError, OSError, KeyError) as exc:
@@ -789,7 +802,8 @@ def _finish_unified(
     _write_progress(results_dir, 95, "native",
                     f"Gravando arquivo bruto ({NATIVE_LABELS.get(native_format, 'sem formato')})")
     native_export = export_unified_native(
-        Path(output_path), nav_outputs or extra.get("nav_paths") or [], f"unified:{job.id}", native_format
+        Path(output_path), nav_outputs or extra.get("nav_paths") or [], f"unified:{job.id}", native_format,
+        equipment=receiver.get("native_equipment"),
     )
     summary = {
         "engine": "unified_v1",
