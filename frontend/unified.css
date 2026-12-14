@@ -31,6 +31,11 @@
 .ob-nav { display: flex; align-items: center; gap: 10px; }
 .ob-user-pill { font-size: 13px; color: #dbe6f5; background: rgba(255,255,255,.08); padding: 6px 12px; border-radius: 999px; }
 
+.ob-server { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #dbe6f5; white-space: nowrap; }
+.ob-server-dot { width: 12px; height: 12px; border-radius: 50%; background: #94a3b8; flex: none; }
+.ob-server[data-state="on"] .ob-server-dot { background: #22c55e; }
+.ob-server[data-state="off"] .ob-server-dot { background: #ef4444; }
+
 /* hero */
 .ob-hero {
   background: radial-gradient(1200px 400px at 85% -10%, rgba(25,168,138,.35), transparent 60%),
@@ -211,3 +216,13 @@ a.ob-user-pill::after { content: " · Meu perfil"; color: #9fb3cf; }
 .ob-equip-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .ob-equip-actions .ob-hint { margin-right: auto; }
 @media (max-width: 720px) { .ob-equip-panel .ob-span-2 { grid-column: 1 / -1; } }
+
+/* indicador do servidor do IBGE em telas estreitas: só o círculo (texto continua para leitor de tela) */
+@media (max-width: 860px) {
+  #ibge-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 520px) {
+  .ob-topbar .ob-brand > div:last-child { display: none; }
+  .ob-topbar .ob-nav { gap: 8px; }
+  .ob-topbar .ob-btn, .ob-topbar .ob-user-pill { white-space: nowrap; padding: 8px 10px; font-size: 12px; }
+}

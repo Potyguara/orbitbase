@@ -67,6 +67,37 @@
     }
   }
 
+  // Círculo do topo: verde = servidor da RBMC (IBGE) no ar, vermelho = fora do ar.
+  async function refreshIbgeStatus() {
+    const box = document.getElementById("ibge-status");
+    const text = document.getElementById("ibge-status-text");
+    if (!box || !text || document.hidden) return;
+    let state = "unknown";
+    let label = "IBGE: sem informação";
+    let title = "Não foi possível consultar a situação do servidor do IBGE.";
+    try {
+      const res = await fetch(`${API}/server-status/ibge`, { headers: headers() });
+      if (res.ok) {
+        const data = await res.json();
+        const at = new Date(data.checked_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        state = data.online ? "on" : "off";
+        label = data.online ? "IBGE no ar" : "IBGE fora do ar";
+        title = data.online
+          ? `Servidor de dados RBMC do IBGE respondendo. Verificado às ${at}.`
+          : `O servidor de dados RBMC do IBGE não responde. Processamentos que precisem baixar dados vão falhar. Verificado às ${at}.`;
+      }
+    } catch (_) { /* mantém "sem informação" */ }
+    box.dataset.state = state;
+    text.textContent = label;
+    box.title = title;
+  }
+
+  if (token()) {
+    refreshIbgeStatus();
+    setInterval(refreshIbgeStatus, 60000);
+    document.addEventListener("visibilitychange", refreshIbgeStatus);
+  }
+
   function jobCard(job, st) {
     const ready = !!st?.ready;
     const codes = Array.isArray(job.selected_station_codes) ? job.selected_station_codes : [];

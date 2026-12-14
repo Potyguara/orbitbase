@@ -12,6 +12,7 @@ from app.routers import vrs_advanced, vrs_unified
 from app.routers import user_advanced_credentials
 from app.routers import downloads
 from app.routers import user_equipment
+from app.routers import server_status
 
 Base.metadata.create_all(bind=engine)
 user_equipment.ensure_equipment_columns(engine)
@@ -75,6 +76,7 @@ app.include_router(vrs_unified.router)
 app.include_router(user_advanced_credentials.router)
 app.include_router(downloads.router)
 app.include_router(user_equipment.router)
+app.include_router(server_status.router)
 
 
 @app.on_event("startup")
